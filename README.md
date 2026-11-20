@@ -104,29 +104,38 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 
 ## Status
 
-- [x] Environment scaffolded (uv, Python 3.12, torch cu128) — M0
-- [x] Full codebase (tokenizer → deploy bridge) with commented "why"s
-- [x] Smoke gate passed on synthetic data: round-trips, one-shift batches,
-      loss decrease, BYTE-FOR-BYTE resume, generate, HF wrapper parity
-- [x] M1 data slice — done 2026-11-20: 10.75 GB raw text (2,097,136 docs,
+`[x]` done · `[~]` in progress · `[ ]` not started. Milestones follow Plan.md
+order; M7 (SFT) is the optional stage added after M5/M6.
+
+- [x] M0 · env — uv on Python 3.12 + torch cu128, M0 checks green
+- [x] M1 · data slice — done 2026-11-20: 10.75 GB raw text (2,097,136 docs,
       CC-MAIN-2024-10, 4 parquet shards), 21 MB held-out eval carved before
       tokenization, tokens/byte = 0.201
-- [x] M2 shards — done 2026-11-20: 2,160,075,564 train tokens in 10 uint32
-      shards (~216M each, IDs spot-checked < 100,256) + 4.21M-token eval.bin;
-      acceptance report via `uv run data/sample.py`
-- [x] HF deploy bridge verified end-to-end on a test checkpoint: mirror
-      logits exact, AutoModelForCausalLM + AutoTokenizer round-trip
-- [x] M3 bench — 2026-11-20: 81.8k tok/s, 13.2/32 GB, 6.8h for 2B tokens
-      → 12 layers kept (16/32 micro-batch variant tested and rejected: same
-      speed, +10 GB VRAM)
-- [~] M4 training run — IN PROGRESS since 2026-11-20 ~09:50 (tmux session
-      `gpt`, `tail -f run/train.log`); step-300 val ppl 168, curve healthy
-- [x] GGUF/ollama path — export_gguf.py + scripts/export_gguf.sh verified
-      end-to-end on the step-300 checkpoint (q8_0, 193MB, generates in ollama)
-- [x] M7 SFT scaffolding — data/chat.py (one template), data/sft_prepare.py
-      (dolly-15k: 14,329 train / 494 eval examples, 2.34M tokens, masked),
-      train_sft.py (masked loss + short schedule, reuses checkpoint/resume),
-      eval/sft_sample.py, chat-template support in both exporters; smoke test
-      proves the mask matches a manual assistant-only CE
-- [ ] Run SFT after the base run finishes (configs/sft.yaml, ~900 steps)
-- [ ] M5 eval, M6 Hub + Space (after the run)
+- [x] M2 · tokenized shards — done 2026-11-20: 2,160,075,564 train tokens in
+      10 uint32 shards (~216M each, IDs spot-checked < 100,256) + 4.21M-token
+      eval.bin; acceptance report via `uv run data/sample.py`
+- [x] M3 · bench + smoke gate — 2026-11-20: 81.8k tok/s, 13.2/32 GB, 6.8h for
+      2B tokens → 12 layers kept (16/32 micro-batch variant tested and
+      rejected: same speed, +10 GB VRAM). Synthetic end-to-end gate passed:
+      round-trips, one-shift batches, loss decrease, BYTE-FOR-BYTE resume,
+      generate, HF wrapper parity. Full codebase (tokenizer → deploy bridge)
+      in place with commented "why"s.
+- [~] M4 · full run — IN PROGRESS since 2026-11-20 ~09:50 (tmux session
+      `gpt`, `tail -f run/train.log`), 3815 steps = 2.0B tokens; snapshot at
+      step ~950 (~25%): val ppl 168 → 64.6 → 41.6 at steps 300/600/900, curve
+      healthy, checkpoint every 300 steps
+- [ ] M5 · eval + read the output — after the run: held-out perplexity
+      (`eval/perplexity.py`, deterministic eval stream) + 2–3 human-credible
+      completions (`eval/sample.py`), limitations written
+- [~] M6 · HF repo + Space — deploy bridges verified end-to-end on the
+      step-300 checkpoint: HF mirror logits exact, AutoModelForCausalLM +
+      AutoTokenizer round-trip; GGUF/ollama path verified (q8_0, 193MB,
+      generates in ollama). Remaining: publish the Hub repo and ship a working
+      Space (`space/app.py` drafted)
+- [~] M7 · instruction tuning (SFT, optional) — scaffolding done: data/chat.py
+      (one template), data/sft_prepare.py (dolly-15k: 14,329 train / 494 eval
+      examples, 2.34M tokens, masked), train_sft.py (masked loss + short
+      schedule, reuses checkpoint/resume), eval/sft_sample.py, chat-template
+      support in both exporters, configs/sft.yaml; smoke test proves the mask
+      matches a manual assistant-only CE. Remaining: the ~900-step run after
+      M4 finishes
