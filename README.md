@@ -25,6 +25,8 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     hf/                       deploy bridge: HF config, modeling mirror,
                               tiktoken tokenizer wrapper (option A), export
     export_gguf.py            checkpoint -> llama.cpp GGUF (run it in ollama!)
+    eval/gguf_parity.py       GGUF vs PyTorch: tokenizer IDs, stop token, logits
+                              (real llama.cpp) + greedy/chat parity via ollama
     data/chat.py              the ONE chat template (train + inference must match)
     data/sft_prepare.py       dolly-15k -> masked token arrays (M7)
     train_sft.py              instruction tuning: masked loss, short schedule (M7)
@@ -32,12 +34,15 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     space/app.py              Gradio Space: one prompt -> one streaming completion
     scripts/                  thin wrappers; train.sh/resume.sh use systemd-inhibit
     test/smoke.py             synthetic end-to-end gate incl. byte-for-byte resume
-    test/sft_smoke.py         SFT gate: mask correctness (vs manual CE) + loop
+                              (periodic, final and pre-fix checkpoints)
+    test/sft_smoke.py         SFT gate: mask, end marker, epoch order, token-
+                              weighted accumulation, resume
+    test/gguf_smoke.py        GGUF gate: f32/f16/bf16/q8_0 vs llama.cpp + ollama
 
 ## Quickstart
 
     scripts/uv_setup.sh       # uv sync (Python 3.12, torch cu128) + M0 checks
-    scripts/e2e_smoke.sh      # ~2 min synthetic gate: no download, no real training
+    scripts/e2e_smoke.sh      # <1 min synthetic gate: no download, no real training
     scripts/acquire_data.sh   # M1: ~10 GB FineWeb-Edu slice (needs your go)
     scripts/tokenize.sh       # M2: shards + acceptance report
     scripts/bench.sh          # M3 gate: real tok/s + VRAM + <=18h projection
@@ -45,20 +50,18 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     scripts/resume.sh         # after any sleep/reboot: exact resume
     uv run eval/perplexity.py --ckpt run/latest
     uv run eval/sample.py --ckpt run/latest --prompts "The water cycle is"
-    scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (q8_0 default)
+    scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (q8_0) + parity
     ollama run fullstack-gpt 'The water cycle is'
     scripts/export_hf.sh      # M6: checkpoint -> loadable HF repo dir
 
 ## Instruction tuning (M7, optional, after the base run)
 
     scripts/sft_prepare.sh    # dolly-15k -> data_sft/ (masked arrays, ~1 min)
-    uv run test/sft_smoke.py  # mask-correctness gate (synthetic, ~1 min)
-    scripts/train_sft.sh      # ~900 steps, minutes on the 5090
+    uv run test/sft_smoke.py  # SFT gate (synthetic, seconds)
+    scripts/train_sft.sh      # 900 steps = 1 epoch, minutes on the 5090
     uv run eval/sft_sample.py --ckpt run_sft/latest \
         --prompts "Name three prime numbers."
-    uv run export_gguf.py --ckpt run_sft/latest --out fullstack-gpt-chat.gguf \
-        --chat --quantize q8_0
-    ollama create fullstack-gpt-chat -f scripts/Modelfile.chat
+    CHAT=1 scripts/export_gguf.sh   # run_sft/latest -> GGUF + ollama + chat parity
     ollama run fullstack-gpt-chat "Explain photosynthesis in one sentence."
 
 ## Locked decisions (Plan.md, 2026-11-18) and defaults taken
@@ -93,14 +96,22 @@ vault (`Projects/fullstack-gpt/Plan.md`).
   is milliseconds on the 5090; the cache would triple the attention code for
   nothing a Space visitor can perceive.
 - **GGUF/ollama (export_gguf.py):** our architecture IS llama.cpp's `llama`
-  (RMSNorm/SwiGLU/RoPE/tied/no-bias), so the export is a pure tensor name
-  remap — verified: merge table reconstructs cl100k exactly (50/50 eval docs,
-  and llama.cpp's own token IDs match tiktoken), and ollama loads + runs it.
-  Two footguns hit and documented: (a) this ollama build (0.40.7) hits a
-  ggml stride-assert on hand-built f16/bf16 GGUFs -> we export f32 or q8_0
-  (q4_K_M needs llama.cpp's llama-quantize); (b) tiktoken stores ranks, not
-  merges — the merge table must contain EVERY valid split per token, or
-  llama.cpp under-merges.
+  (RMSNorm/SwiGLU/RoPE/tied/no-bias), so the export is a tensor name remap
+  plus one real transform. Footguns, all caught by eval/gguf_parity.py
+  against real llama.cpp (test/gguf_smoke.py):
+  (a) RoPE pairing: we rotate half-split pairs like HF Llama, llama.cpp's
+  `llama` rotates consecutive pairs — q/k rows are permuted per head (the
+  same permutation llama.cpp's own converter applies). Without it the model
+  "runs" but attention positions are scrambled (logit error 0.44 vs 5e-7).
+  (b) pre-tokenizer: `llama-bpe` is cl100k's regex; `default` is GPT-2's and
+  splits `:\n` into two tokens — the chat prompt tokenized differently.
+  (c) no special tokens: llama.cpp's fallback BOS/EOS for this vocab type is
+  id 11 = `,` — every comma ended generation. BOS/EOS are pinned to the
+  0xFF byte token (never in UTF-8 text) with add_bos off.
+  (d) norm weights must stay F32 (ggml has no f32 x f16 mul) — that was the
+  f16/bf16 "stride assert". q4_K_M still needs llama.cpp's llama-quantize.
+  (e) tiktoken stores ranks, not merges — the merge table must contain EVERY
+  valid split per token, or llama.cpp under-merges.
 
 ## Status
 
@@ -124,18 +135,25 @@ order; M7 (SFT) is the optional stage added after M5/M6.
       `gpt`, `tail -f run/train.log`), 3815 steps = 2.0B tokens; snapshot at
       step ~950 (~25%): val ppl 168 → 64.6 → 41.6 at steps 300/600/900, curve
       healthy, checkpoint every 300 steps
-- [ ] M5 · eval + read the output — after the run: held-out perplexity
-      (`eval/perplexity.py`, deterministic eval stream) + 2–3 human-credible
+- [ ] M5 · eval + read the output — after the run: re-tokenize eval.bin with
+      training's doc-boundary encoding (`uv run data/tokenize_shard.py
+      --eval-only`; numbers before/after are not comparable), then held-out
+      perplexity (`eval/perplexity.py`, whole split) + 2–3 human-credible
       completions (`eval/sample.py`), limitations written
 - [~] M6 · HF repo + Space — deploy bridges verified end-to-end on the
       step-300 checkpoint: HF mirror logits exact, AutoModelForCausalLM +
-      AutoTokenizer round-trip; GGUF/ollama path verified (q8_0, 193MB,
-      generates in ollama). Remaining: publish the Hub repo and ship a working
-      Space (`space/app.py` drafted)
+      AutoTokenizer round-trip. GGUF export fixed 2026-11-20 (RoPE pairing,
+      pre-tokenizer, stop token, f16 norms — the earlier "generates in ollama"
+      check could not see them); test/gguf_smoke.py now proves parity with
+      llama.cpp + ollama on a synthetic model — re-export + parity on the
+      real checkpoint pending. `space/app.py` fixed (generate call, Gradio 6
+      flagging_mode) and tested on a smoke export. Remaining: publish the Hub
+      repo and the Space
 - [~] M7 · instruction tuning (SFT, optional) — scaffolding done: data/chat.py
       (one template), data/sft_prepare.py (dolly-15k: 14,329 train / 494 eval
       examples, 2.34M tokens, masked), train_sft.py (masked loss + short
       schedule, reuses checkpoint/resume), eval/sft_sample.py, chat-template
       support in both exporters, configs/sft.yaml; smoke test proves the mask
-      matches a manual assistant-only CE. Remaining: the ~900-step run after
-      M4 finishes
+      matches a manual assistant-only CE, plus fixed end-marker tokens,
+      epoch order, token-weighted accumulation and exact resume. Remaining:
+      the 900-step run after M4 finishes

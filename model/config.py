@@ -27,7 +27,7 @@ class ModelConfig:
     dropout: float = 0.0         # 0.0 in the single-pass web-scale regime
     tie_weights: bool = True     # LM head shares the embedding matrix
     attn_impl: str = "sdpa"      # "sdpa" = FlashAttention-2 via torch SDPA
-    grad_checkpointing: bool = True  # recompute block activations in backward
+    grad_checkpointing: bool = False  # recompute block activations in backward
 
     # Knobs that change how the model RUNS, not what its weights mean: a
     # checkpoint loads into a model whatever these were when it was saved.
