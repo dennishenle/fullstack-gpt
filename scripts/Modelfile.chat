@@ -1,19 +1,26 @@
-# Modelfile for the SFT (chat) model — after train_sft.py + export_gguf.py --chat
+# Modelfile for the SFT (chat) model — after train_sft.py
 #
-# The TEMPLATE below mirrors data/chat.py byte-for-byte (### Instruction /
-# ### Response / <|end|>). Training and inference templates MUST match — this
-# is the single most common way SFT models end up looking "broken" in ollama.
+# The TEMPLATE renders exactly what data/chat.py's CHAT_TEMPLATE renders
+# (### Instruction / ### Response / <|end|>), for single AND multi-turn chats;
+# eval/gguf_parity.py --ollama-chat checks it token for token. Training and
+# inference templates MUST match — this is the single most common way SFT
+# models end up looking "broken" in ollama.
 #
-#   uv run export_gguf.py --ckpt run_sft/latest --out fullstack-gpt-chat.gguf --chat
-#   ollama create fullstack-gpt-chat -f scripts/Modelfile.chat
+#   CHAT=1 scripts/export_gguf.sh   # export + ollama create + parity checks
 #   ollama run fullstack-gpt-chat "Name three prime numbers."
-FROM /home/dennis/Projects/fullstack-gpt/fullstack-gpt-chat.gguf
+#
+# FROM is resolved relative to this file's directory.
+FROM ../fullstack-gpt-chat.gguf
 
-TEMPLATE """### Instruction:
-{{ .Prompt }}
+TEMPLATE """{{- range .Messages }}
+{{- if eq .Role "user" }}### Instruction:
+{{ .Content }}
 
 ### Response:
-"""
+{{ else if eq .Role "assistant" }}{{ .Content }}<|end|>
+
+{{ end }}
+{{- end }}"""
 
 PARAMETER stop "<|end|>"
 PARAMETER num_ctx 1024

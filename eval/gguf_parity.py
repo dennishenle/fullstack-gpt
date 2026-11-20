@@ -15,10 +15,15 @@ idea for the GGUF path, run against REAL llama.cpp via llama-cpp-python:
 
 With --ollama NAME it also runs greedy decoding through a live ollama model
 built from the same GGUF: prompt token count, no early stop, same text.
+--ollama-chat additionally sends single- and multi-turn chats through
+ollama's chat API: the Modelfile TEMPLATE must render the same tokens as
+data/chat.py's CHAT_TEMPLATE.
 
 Usage (llama-cpp-python is deliberately NOT a project dependency):
   uv run --with llama-cpp-python eval/gguf_parity.py --ckpt run/latest --gguf fullstack-gpt.gguf
   uv run --with llama-cpp-python eval/gguf_parity.py ... --ollama fullstack-gpt
+  uv run --with llama-cpp-python eval/gguf_parity.py --ckpt run_sft/latest \\
+      --gguf fullstack-gpt-chat.gguf --ollama fullstack-gpt-chat --ollama-chat
 """
 
 from __future__ import annotations
@@ -159,11 +164,56 @@ def check_ollama(name: str, model, prompts: list[str], n: int, exact: bool
     return problems, notes
 
 
+CHATS = [
+    [{"role": "user", "content": "Name three prime numbers."}],
+    [{"role": "user", "content": "Name three prime numbers."},
+     {"role": "assistant", "content": "2, 3 and 5."},
+     {"role": "user", "content": "And two more?"}],
+]
+
+
+def check_ollama_chat(name: str, model, n: int, exact: bool) -> tuple[list[str], list[str]]:
+    """ollama's chat API (the Modelfile TEMPLATE) must render the same text as
+    data/chat.py's CHAT_TEMPLATE: same prompt token count, same greedy answer."""
+    import jinja2
+
+    from data.chat import CHAT_TEMPLATE
+
+    template = jinja2.Template(CHAT_TEMPLATE)
+    problems, notes = [], []
+    for messages in CHATS:
+        ids = tk.encode(template.render(messages=messages))
+        ref = tk.decode(greedy(model, ids, n)).split(END_MARKER)[0]
+        body = {"model": name, "messages": messages, "stream": False, "keep_alive": 0,
+                "options": {"temperature": 0, "top_k": 1, "repeat_penalty": 1.0,
+                            "num_predict": n, "seed": 0}}
+        req = urllib.request.Request("http://localhost:11434/api/chat",
+                                     data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        resp = json.load(urllib.request.urlopen(req, timeout=600))
+        if "error" in resp:
+            raise SystemExit(f"ollama error: {resp['error']}")
+        turns = f"{len(messages)}-message chat"
+        if resp.get("prompt_eval_count") != len(ids):
+            problems.append(f"ollama chat: {turns} renders to {resp.get('prompt_eval_count')} "
+                            f"tokens vs {len(ids)} for data/chat.py CHAT_TEMPLATE")
+        got = resp["message"]["content"]
+        if got == ref:
+            notes.append(f"ollama chat: {turns} — template + greedy answer identical to PyTorch")
+        else:
+            (problems if exact else notes).append(
+                f"ollama chat: {turns} answer differs: ollama {got[:40]!r} vs PyTorch {ref[:40]!r}")
+    return problems, notes
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="GGUF parity vs the PyTorch checkpoint")
     ap.add_argument("--ckpt", default="run/latest")
     ap.add_argument("--gguf", default="fullstack-gpt.gguf")
     ap.add_argument("--ollama", default=None, help="ollama model built from --gguf")
+    ap.add_argument("--ollama-chat", action="store_true",
+                    help="also check the chat API against data/chat.py's template "
+                         "(the --ollama model must use scripts/Modelfile.chat)")
     ap.add_argument("--eval-docs", type=int, default=20,
                     help="data_raw/eval.txt docs added to the tokenizer probes")
     ap.add_argument("--logit-texts", type=int, default=4,
@@ -191,8 +241,11 @@ def main() -> None:
 
     if args.ollama:
         prompts = [PROBES[0], PROBES[1]]
-        o_problems, notes = check_ollama(args.ollama, model, prompts, args.max_new,
-                                         exact=wtype in ("f32", "f16"))
+        exact = wtype in ("f32", "f16")
+        o_problems, notes = check_ollama(args.ollama, model, prompts, args.max_new, exact)
+        if args.ollama_chat:
+            c_problems, c_notes = check_ollama_chat(args.ollama, model, args.max_new, exact)
+            o_problems, notes = o_problems + c_problems, notes + c_notes
         problems += o_problems
         for n in notes:
             print(n)
