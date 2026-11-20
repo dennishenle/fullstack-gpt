@@ -1,14 +1,15 @@
 # Modelfile for ollama — fullstack-gpt as a raw base-LM (no chat template!)
 #
-# WHY no TEMPLATE directive: this model was trained as a plain next-token
+# WHY no chat TEMPLATE: this model was trained as a plain next-token
 # predictor (no chat/SFT data — Plan.md §6). Ollama's default template wraps
 # your prompt in chat markers the model never saw; the raw passthrough below
-# feeds your text in exactly like training did. Edit the FROM line to your
-# exported GGUF path (relative to this file's directory when you run
-# `ollama create`), then:
-#   ollama create fullstack-gpt -f scripts/Modelfile.fullstack
+# feeds your text in exactly like training did.
+#
+#   scripts/export_gguf.sh          # export + ollama create + parity checks
 #   ollama run fullstack-gpt "The water cycle is"
-FROM /home/dennis/Projects/fullstack-gpt/fullstack-gpt.gguf
+#
+# FROM is resolved relative to this file's directory.
+FROM ../fullstack-gpt.gguf
 
 TEMPLATE """{{ .Prompt }}"""
 

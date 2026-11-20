@@ -90,21 +90,26 @@ def main() -> None:
     elif "f32" in failed:
         print("[ollama] skipped (the f32 GGUF already failed parity)")
     else:
-        modelfile = SMOKE / "Modelfile"
-        modelfile.write_text(f'FROM {SMOKE / "smoke-f32.gguf"}\n'
-                             'TEMPLATE """{{ .Prompt }}"""\nPARAMETER num_ctx 64\n')
-        code, log = run(["ollama", "create", OLLAMA_NAME, "-f", str(modelfile)])
-        if code != 0:
-            failed.append("ollama")
-            print(f"[ollama] CREATE FAILED\n{log[-2000:]}")
-        else:
+        # the REAL Modelfiles, only FROM swapped for the smoke GGUF
+        for tag, src, chat_flag in (("ollama", "Modelfile.fullstack", []),
+                                    ("ollama chat", "Modelfile.chat", ["--ollama-chat"])):
+            lines = (ROOT / "scripts" / src).read_text().splitlines()
+            modelfile = SMOKE / src
+            modelfile.write_text("\n".join(f"FROM {SMOKE / 'smoke-f32.gguf'}"
+                                           if ln.startswith("FROM ") else ln
+                                           for ln in lines) + "\n")
+            code, log = run(["ollama", "create", OLLAMA_NAME, "-f", str(modelfile)])
+            if code != 0:
+                failed.append(tag)
+                print(f"[{tag}] CREATE FAILED\n{log[-2000:]}")
+                continue
             code, log = run([py, "eval/gguf_parity.py", "--ckpt", str(ckpt),
                              "--gguf", str(SMOKE / "smoke-f32.gguf"),
-                             "--ollama", OLLAMA_NAME, "--max-new", "16"])
-            print(f"[ollama] {'OK' if code == 0 else 'PARITY FAILED'}")
+                             "--ollama", OLLAMA_NAME, "--max-new", "16", *chat_flag])
+            print(f"[{tag}] {'OK' if code == 0 else 'PARITY FAILED'}")
             print("    " + "\n    ".join(log.strip().splitlines()[-8:]))
             if code != 0:
-                failed.append("ollama")
+                failed.append(tag)
             run(["ollama", "rm", OLLAMA_NAME])
 
     if failed:
