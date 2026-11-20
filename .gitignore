@@ -28,3 +28,6 @@ hf_export/
 data_sft/
 run_sft/
 .smoke_sft/
+
+# stray logs
+*.log
