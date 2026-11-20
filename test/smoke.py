@@ -266,17 +266,22 @@ def check_legacy_resume(cfg_new: pathlib.Path, cfg_legacy: pathlib.Path) -> None
 
 def check_eval_consistency() -> None:
     """train.py's final_val_loss (what the model card quotes) must equal
-    eval/perplexity.py — even at a different batch size."""
+    eval/perplexity.py at the training batch size, and match it at another
+    batch size (exactly in fp32 on CPU; on CUDA bf16 GEMMs round slightly
+    differently per batch size, so the tolerance there is bf16-sized)."""
     ckpt = SMOKE / "run_A" / "latest"
     state = json.loads((ckpt / "training_state.json").read_text())
-    out = subprocess.run([sys.executable, "eval/perplexity.py", "--ckpt", str(ckpt),
-                          "--shards-dir", str(SMOKE / "data_shards"), "--batch-size", "3"],
-                         capture_output=True, text=True, cwd=ROOT)
-    assert out.returncode == 0, out.stderr[-2000:]
-    loss = float(re.search(r"eval loss\s*:\s*([\d.]+)", out.stdout).group(1))
-    assert abs(loss - state["final_val_loss"]) < 1e-4, (
-        f"eval/perplexity.py {loss:.6f} != train.py final_val_loss "
-        f"{state['final_val_loss']:.6f}")
+    loose = 2e-3 if torch.cuda.is_available() else 1e-4
+    for batch_size, tol in (("16", 1e-4), ("3", loose)):   # 16 = smoke micro_batch
+        out = subprocess.run([sys.executable, "eval/perplexity.py", "--ckpt", str(ckpt),
+                              "--shards-dir", str(SMOKE / "data_shards"),
+                              "--batch-size", batch_size],
+                             capture_output=True, text=True, cwd=ROOT)
+        assert out.returncode == 0, out.stderr[-2000:]
+        loss = float(re.search(r"eval loss\s*:\s*([\d.]+)", out.stdout).group(1))
+        assert abs(loss - state["final_val_loss"]) < tol, (
+            f"eval/perplexity.py (batch {batch_size}) {loss:.6f} != train.py "
+            f"final_val_loss {state['final_val_loss']:.6f}")
     print(f"[5c] final val loss == eval/perplexity.py ({loss:.4f}, batch size independent)")
 
 
