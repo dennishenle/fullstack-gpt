@@ -170,7 +170,12 @@ def save_checkpoint(
     latest = run_dir / "latest"
     if latest.exists() or latest.is_symlink():
         latest.unlink()
-    latest.symlink_to(ckpt)
+    # symlink target must be relative TO THE SYMLINK'S DIRECTORY (run/), i.e.
+    # just the dir NAME — passing the full run_dir/ckpt path here made
+    # `latest -> run/ckpt_...` resolve to run/run/ckpt_... and broke every
+    # --resume auto (only visible with a RELATIVE --run-dir like the real
+    # `run`; the smoke test's absolute paths masked it). Repaired 2026-11-20.
+    latest.symlink_to(ckpt.name)
     return ckpt
 
 
@@ -324,7 +329,10 @@ def main() -> None:
             t0, tokens_done = time.time(), 0  # reset the tok/s window
             mem = (torch.cuda.max_memory_allocated() / 1e9) if device.type == "cuda" else 0.0
             elapsed_h = (time.time() - run_t0) / 3600
-            eta_h = elapsed_h / max(step + 1 - start_step, 1) * (n_steps - step - 1) / 3600
+            # hours/step x remaining steps = remaining hours (elapsed_h is
+            # ALREADY hours — an extra /3600 here made eta print 0.0 forever;
+            # fixed 2026-11-20, picked up on the next (re)start)
+            eta_h = elapsed_h / max(step + 1 - start_step, 1) * (n_steps - step - 1)
             print(
                 f"step {step+1:6d} | loss {train_loss:.4f} | lr {lr:.2e} | "
                 f"tok/s {tps/1e3:7.1f}k | gnorm {float(gnorm):.2f} | "

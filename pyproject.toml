@@ -24,6 +24,7 @@ dependencies = [
     "huggingface-hub>=0.26",   # dataset download + model push
     "pyarrow>=18.0",           # parquet reading in acquire.py
     "numpy>=1.26",             # memmap token shards + batch sampling
+    "gguf>=0.19.0",
 ]
 
 # PyTorch wheels come from the CUDA 12.8 index: the RTX 5090 is Blackwell
