@@ -14,5 +14,9 @@ run/
 data_raw/
 data_shards/
 
+# huggingface_hub download cache (redirected here because ~/.cache/huggingface
+# is root-owned — see scripts/acquire_data.sh; drop once that is chowned)
+.hf_cache/
+
 # HF export output (M6) — regenerable from a checkpoint via hf/export.py
 hf_export/

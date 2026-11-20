@@ -2,10 +2,11 @@
 (Plan.md §2.3 step 1-2, milestone M1).
 
 What this does:
-- Pulls parquet files from HuggingFaceFW/fineweb-edu, subset `sample-10BT`
-  — the officially curated ~10B-token sample of the LLM-rubric-filtered,
-  education-tilted corpus (Plan: "small model reads better than raw
-  CommonCrawl") — until ~--target-gb of raw text is reached.
+- Pulls parquet shards from the PUBLIC HuggingFaceFW/fineweb-edu repo, by
+  default from the recent `CC-MAIN-2024-10` crawl snapshot, until
+  ~--target-gb of raw text is reached. Same corpus as the plan calls for:
+  LLM-rubric-filtered, education-tilted web text ("small model reads better
+  than raw CommonCrawl").
 - Writes plain-text train parts (~1 GiB each) plus a per-part doc-offset
   sidecar (train-XXX.docs.jsonl) so tokenize_shard.py can encode
   DOCUMENT-by-DOCUMENT exactly, never splitting a doc across a boundary.
@@ -15,6 +16,15 @@ What this does:
   eval docs are REMOVED from the train parts so they can never leak into
   training (Plan §2.3: "never used in training").
 
+Why NOT the `sample-10BT` subset (2026-11-20 correction): that subset lives
+in the SEPARATE repo `HuggingFaceFW/fineweb-edu-sample`, which is GATED
+(requires an HF login and accepting its terms on the website) — the main
+repo has no data/sample-10BT/ directory at all. The CC-MAIN snapshots in
+the main repo are the same edu-filtered data, just organized by crawl; a
+recent snapshot is equivalent for our purposes. If you prefer sample-10BT:
+accept the terms at https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu-sample
+and point --repo/--subset at it.
+
 Output layout (data_raw/, gitignored):
   train-000.txt, train-000.docs.jsonl   (docs joined by "\\n\\n")
   train-001.txt, ...
@@ -22,9 +32,8 @@ Output layout (data_raw/, gitignored):
   acquire_report.json                    (files, bytes, doc counts)
 
 Why direct parquet download (hub + pyarrow) instead of `datasets.load_dataset`:
-the sample subset is a flat list of parquet files; fetching them one by one is
-resumable, needs no streaming iterator, and keeps acquisition independent of
-the `datasets` library's cache layout.
+fetching the shards one by one is resumable, needs no streaming iterator, and
+keeps acquisition independent of the `datasets` library's cache layout.
 """
 
 from __future__ import annotations
@@ -42,7 +51,10 @@ from huggingface_hub import hf_hub_download, list_repo_files
 import pyarrow.parquet as pq
 
 REPO_ID = "HuggingFaceFW/fineweb-edu"
-SUBSET = "sample-10BT"           # ~10B tokens, curated sample — see module docstring
+# Default snapshot: recent crawl, public, 50 shards x ~1.9 GB — the same
+# edu-filtered text the plan wants (see module docstring for the sample-10BT
+# story). Any CC-MAIN-* directory in the repo works via --subset.
+DEFAULT_SUBSET = "CC-MAIN-2024-10"
 PART_BYTES = 1024 * 1024 * 1024  # 1 GiB per train part file
 
 
@@ -60,6 +72,9 @@ def main() -> None:
     ap.add_argument("--target-gb", type=float, default=10.0, help="raw-text target in GiB")
     ap.add_argument("--eval-bytes", type=int, default=20 * 1024 * 1024, help="held-out eval size")
     ap.add_argument("--out-dir", default="data_raw")
+    ap.add_argument("--repo", default=REPO_ID, help="HF dataset repo")
+    ap.add_argument("--subset", default=DEFAULT_SUBSET,
+                    help="directory under data/ to pull from (e.g. CC-MAIN-2024-10)")
     args = ap.parse_args()
 
     out = pathlib.Path(args.out_dir)
@@ -68,12 +83,15 @@ def main() -> None:
 
     # ---- 1. list subset files (sorted = deterministic order) -------------- #
     files = sorted(
-        f for f in list_repo_files(REPO_ID, repo_type="dataset")
-        if f.startswith(f"data/{SUBSET}/") and f.endswith(".parquet")
+        f for f in list_repo_files(args.repo, repo_type="dataset")
+        if f.startswith(f"data/{args.subset}/") and f.endswith(".parquet")
     )
     if not files:
-        sys.exit(f"no parquet files under data/{SUBSET}/ in {REPO_ID} — dataset layout changed?")
-    print(f"{len(files)} parquet files in subset '{SUBSET}'; target {target_bytes/1e9:.1f} GB raw text")
+        sys.exit(f"no parquet files under data/{args.subset}/ in {args.repo} — "
+                 "wrong subset name, or the repo is gated (fineweb-edu-sample "
+                 "needs an HF login + accepting terms; see module docstring)")
+    print(f"{len(files)} parquet files in '{args.subset}'; "
+          f"target {target_bytes/1e9:.1f} GB raw text")
 
     eval_path = out / "eval.txt"
     if eval_path.exists():
@@ -104,7 +122,7 @@ def main() -> None:
     for fi, repo_file in enumerate(files):
         if total_bytes >= target_bytes:
             break
-        local = pathlib.Path(hf_hub_download(REPO_ID, repo_file, repo_type="dataset"))
+        local = pathlib.Path(hf_hub_download(args.repo, repo_file, repo_type="dataset"))
         used_files.append(repo_file)
         print(f"[{fi+1}/{len(files)}] {local.name} (total so far: {total_bytes/1e9:.2f} GB)")
 
@@ -135,8 +153,8 @@ def main() -> None:
         )
 
     report = {
-        "repo": REPO_ID,
-        "subset": SUBSET,
+        "repo": args.repo,
+        "subset": args.subset,
         "files": used_files,
         "train_bytes": total_bytes,
         "train_docs": doc_count,
