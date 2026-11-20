@@ -2,40 +2,48 @@
 
 Why this is possible at all (see also README "engineering notes"): the plan's
 architecture choices ARE the LLaMA recipe — RMSNorm (pre-norm), SwiGLU
-(gate/up/down), RoPE (same half-split convention), no biases, tied LM head.
-So the GGUF is written as llama.cpp's `llama` architecture with a pure NAME
-REMAP of our tensors — no approximation, no architecture shim:
+(gate/up/down), RoPE, no biases, tied LM head. So the GGUF is written as
+llama.cpp's `llama` architecture with a name remap plus ONE real transform:
 
-    wte.weight                     -> tok_embeddings.weight
-    blocks.N.ln1.weight             -> blk.N.attn_norm.weight
-    blocks.N.attn.qkv.weight       -> blk.N.attn_q/k/v.weight   (fused -> 3)
+    wte.weight                     -> token_embd.weight
+    blocks.N.ln1.weight            -> blk.N.attn_norm.weight
+    blocks.N.attn.qkv.weight       -> blk.N.attn_q/k/v.weight   (fused -> 3,
+                                       q and k rows PERMUTED, see below)
     blocks.N.attn.o_proj.weight    -> blk.N.attn_output.weight
     blocks.N.ln2.weight            -> blk.N.ffn_norm.weight
     blocks.N.ffn.w_gate/w_up/w_down-> blk.N.ffn_gate/up/down.weight
     ln_f.weight                    -> output_norm.weight
     lm_head.weight                 -> OMITTED (tied): llama.cpp falls back to
-                                       tok_embeddings when output.weight is
+                                       token_embd when output.weight is
                                        absent — same trick as our safetensors
                                        export (train.py save_checkpoint).
+
+RoPE layout: we rotate HALF-SPLIT pairs (x[j], x[j + d/2]) like HF Llama;
+llama.cpp's `llama` arch (LLAMA_ROPE_TYPE_NORM) rotates CONSECUTIVE pairs
+(x[2j], x[2j+1]). Reordering the q/k projection rows per head makes the two
+identical — the same permutation llama.cpp's own HF converter applies.
 
 The TOKENIZER is the tricky half (Plan.md §2.2 flag again): GGUF "gpt2"-style
 BPE needs (a) the 100,256 tokens as GPT2-UNICODE-MAPPED strings (so merges can
 be joined with an unambiguous space separator — raw tiktoken tokens contain
-real spaces), and (b) a MERGE TABLE, which tiktoken does not store — it only
-keeps final ranks. We reconstruct merges: every rank r >= 256 must decompose
-into two tokens with lower rank (that's the definition of BPE); we find that
-split and emit `left right` in rank order. Correctness is verified two ways:
+real spaces), (b) a MERGE TABLE, which tiktoken does not store — it only
+keeps final ranks, and (c) the pre-tokenizer preset: `llama-bpe` is
+llama.cpp's name for exactly cl100k's split regex (Llama 3 reused it); the
+`default` preset is GPT-2's regex and splits e.g. ":\\n" into two tokens.
+We reconstruct merges: every rank r >= 256 must decompose into two tokens
+with lower rank (that's the definition of BPE); we find those splits and emit
+`left right` in rank order, verified in-script against tiktoken (reference
+BPE over the reconstructed table — this proves the TABLE only).
 
-  1. in-script reference BPE over the reconstructed merge table vs tiktoken
-     encode on --verify eval documents (exact ID comparison), and
-  2. end-to-end via ollama's /api/tokenize (scripts/export_gguf.sh hint) —
-     llama.cpp applies its own pre-tokenizer regex selected by the
-     `tokenizer.ggml.pre` value; if the wrong preset is set, IDs drift on
-     punctuation/numbers. We default to --pre default and VERIFY.
+The vocab has no special tokens, so BOS/EOS are pinned explicitly (see
+stop_token_id) — llama.cpp's fallback for both is id 11, which is ','.
+
+End-to-end proof against real llama.cpp (tokenizer IDs, stop token, logits
+vs PyTorch): eval/gguf_parity.py, run by scripts/export_gguf.sh.
 
 Usage:
   uv run export_gguf.py --ckpt run/latest --out fullstack-gpt.gguf
-  uv run export_gguf.py --ckpt run/latest --dtype bf16 --pre default
+  uv run export_gguf.py --ckpt run/latest --dtype f16
 """
 
 from __future__ import annotations
@@ -146,12 +154,19 @@ def reference_bpe(text: str, ranks: dict[bytes, int],
 
 
 def verify_merges(ranks: dict[bytes, int], merges: list[bytes], n_docs: int) -> float:
-    """Compare reference BPE vs real tiktoken on n_docs eval documents.
-    Returns mismatch rate (0.0 = perfect reconstruction)."""
+    """Compare reference BPE vs real tiktoken on the parity probes plus n_docs
+    eval documents. Returns mismatch rate (0.0 = perfect reconstruction)."""
+    from eval.gguf_parity import PROBES
+
+    texts = list(PROBES)
     eval_path = pathlib.Path("data_raw/eval.txt")
-    if not eval_path.exists():
-        print("(no data_raw/eval.txt — skipping merge verification)")
-        return 0.0
+    if eval_path.exists():
+        docs = [d for d in eval_path.read_text().split("\n\n") if d.strip()]
+        rng = np.random.default_rng(0)
+        picks = rng.choice(len(docs), size=min(n_docs, len(docs)), replace=False)
+        texts += [docs[int(di)] for di in sorted(picks)]
+    else:
+        print("(no data_raw/eval.txt — merge verification on built-in probes only)")
 
     # merge entries are mapped(left) + b' ' + mapped(right); un-map back to
     # raw bytes so the reference BPE can work on raw byte tokens directly
@@ -165,21 +180,31 @@ def verify_merges(ranks: dict[bytes, int], merges: list[bytes], n_docs: int) -> 
         l, r = m.split(b" ", 1)  # single separator: mapped tokens never contain b" "
         prios[(unmap(l), unmap(r))] = i
 
-    docs = [d for d in eval_path.read_text().split("\n\n") if d.strip()]
-    rng = np.random.default_rng(0)
-    picks = rng.choice(len(docs), size=min(n_docs, len(docs)), replace=False)
-    bad = total = 0
-    for di in sorted(picks):
-        text = docs[int(di)]
-        ref = reference_bpe(text, ranks, prios)
-        real = tk.encode(text)
-        total += 1
-        if ref != real:
-            bad += 1
-    rate = bad / max(total, 1)
-    print(f"merge verification: {total - bad}/{total} eval docs tokenize "
+    bad = sum(reference_bpe(t, ranks, prios) != tk.encode(t) for t in texts)
+    rate = bad / len(texts)
+    print(f"merge verification: {len(texts) - bad}/{len(texts)} texts tokenize "
           f"identically to tiktoken ({'OK' if rate == 0 else f'{rate:.1%} MISMATCH'})")
     return rate
+
+
+def stop_token_id(ranks: dict[bytes, int]) -> int:
+    """BOS/EOS id for the GGUF. The vocab has no special tokens, and llama.cpp's
+    fallback for a gpt2-type vocab is id 11 — ',' in cl100k — so without
+    explicit ids every comma ends generation. The single-byte token 0xFF never
+    occurs in UTF-8 text, so the model is never trained to emit it. Chat
+    models stop on the <|end|> text marker via the runtime's stop string."""
+    return ranks[b"\xff"]
+
+
+def rope_rows_to_llama_cpp(w: torch.Tensor, n_heads: int) -> torch.Tensor:
+    """Reorder q/k projection rows from our half-split RoPE pairs to llama.cpp's
+    consecutive pairs: per head, rows [x0..x(h/2-1), x(h/2)..x(h-1)] become
+    [x0, x(h/2), x1, x(h/2+1), ...], so llama.cpp's pair (2j, 2j+1) is our pair
+    (j, j + h/2) and rotates by the same angle. Same permutation as
+    llama.cpp's HF converter (LlamaModel.permute)."""
+    out_dim, in_dim = w.shape
+    hd = out_dim // n_heads
+    return w.reshape(n_heads, 2, hd // 2, in_dim).transpose(1, 2).reshape(out_dim, in_dim)
 
 
 # --------------------------------------------------------------------------- #
@@ -194,12 +219,15 @@ def export_tensors(writer: GGUFWriter, model, dtype: str, untie: bool = False,
     q8 = quantize == "q8_0"
 
     def put(name: str, t: torch.Tensor) -> None:
-        # Q8_0 first (near-lossless 8-bit blocks; gguf-py implements the
-        # ENCODE only for Q8_0 — K-quant encoding is NotImplementedError, so
-        # smaller files like q4_K_M need llama.cpp's llama-quantize tool).
-        # Only big 2D weights; norms MUST stay F32 (llama.cpp asserts on
-        # quantized norms).
-        if q8 and t.ndim == 2 and t.numel() >= 4096:
+        # 1-D tensors (the RMSNorm gains) are ALWAYS F32: ggml multiplies
+        # f32 activations by them and has no f32 x f16/bf16 kernel (GGML_ABORT).
+        if t.ndim < 2:
+            writer.add_tensor(name, t.detach().to(torch.float32).numpy())
+            return
+        # Q8_0 (near-lossless 8-bit blocks of 32 along each row; gguf-py
+        # implements the ENCODE only for Q8_0 — K-quant encoding is
+        # NotImplementedError, so q4_K_M etc. need llama.cpp's llama-quantize).
+        if q8 and t.numel() >= 4096 and t.shape[-1] % 32 == 0:
             t32 = t.detach().to(torch.float32).numpy()
             packed = gguf.quantize(t32, gguf.GGMLQuantizationType.Q8_0)
             # raw_shape must be the PACKED BYTE shape (numpy order) — gguf-py
@@ -219,11 +247,8 @@ def export_tensors(writer: GGUFWriter, model, dtype: str, untie: bool = False,
             return
         writer.add_tensor(name, t.numpy())
 
-    # NOTE on tensor names: these come from the gguf spec's own tables
-    # (TENSOR_NAMES, gguf-py 0.19) — llama.cpp's CURRENT canonical naming
-    # (token_embd, blk.N.attn_*, ...) — NOT the 2024-era names
-    # (tok_embeddings, ...) I first wrote from memory; ollama's runner
-    # rejected those with "tensor 'token_embd.weight' not found".
+    # Tensor names come from the gguf spec's own tables (TENSOR_NAMES, gguf-py
+    # 0.19) — llama.cpp's current naming (token_embd, blk.N.attn_*, ...).
     tn = C.TENSOR_NAMES
     mt = C.MODEL_TENSOR
 
@@ -243,8 +268,8 @@ def export_tensors(writer: GGUFWriter, model, dtype: str, untie: bool = False,
         d = model.cfg.d_model
         assert qkv.shape == (3 * d, d), f"unexpected qkv shape {qkv.shape}"
         q, k, v = qkv.split(d, dim=0)
-        put(layer("ATTN_Q", i), q)
-        put(layer("ATTN_K", i), k)
+        put(layer("ATTN_Q", i), rope_rows_to_llama_cpp(q, model.cfg.n_heads))
+        put(layer("ATTN_K", i), rope_rows_to_llama_cpp(k, model.cfg.n_heads))
         put(layer("ATTN_V", i), v)
         put(layer("ATTN_OUT", i), sd[p + "attn.o_proj.weight"])
         put(layer("FFN_NORM", i), sd[p + "ln2.weight"])
@@ -254,8 +279,7 @@ def export_tensors(writer: GGUFWriter, model, dtype: str, untie: bool = False,
     put(tn[mt.OUTPUT_NORM] + ".weight", sd["ln_f.weight"])
     # lm_head: omitted when tied (llama.cpp falls back to token_embd). --untie
     # writes output.weight explicitly — debugging aid if a runner's tied-head
-    # path misbehaves (ollama's GGML_ASSERT failure, 2026-11-20); costs a
-    # duplicated embedding (77M params).
+    # path misbehaves; costs a duplicated embedding (77M params).
     if untie:
         put(tn[mt.OUTPUT] + ".weight", sd["wte.weight"])
 
@@ -265,15 +289,13 @@ def main() -> None:
     ap.add_argument("--ckpt", default="run/latest")
     ap.add_argument("--out", default="fullstack-gpt.gguf")
     ap.add_argument("--dtype", choices=("f32", "f16", "bf16"), default="f32",
-                    help="GGUF tensor dtype. f32 is the verified default: this "
-                         "ollama build (0.40.7) hits a GGML stride-assert on "
-                         "f16/bf16 llama-arch weights from a hand-built GGUF; "
-                         "f16/bf16 stay available for standard llama.cpp builds")
-    ap.add_argument("--pre", default="default",
+                    help="GGUF dtype for 2-D weights (norms are always F32)")
+    ap.add_argument("--pre", default="llama-bpe",
                     help="tokenizer.ggml.pre — llama.cpp's pre-tokenizer regex preset; "
-                         "verified end-to-end via ollama /api/tokenize")
+                         "llama-bpe IS cl100k's regex (checked by eval/gguf_parity.py)")
     ap.add_argument("--verify", type=int, default=50,
-                    help="N eval docs for in-script merge verification (0 = skip)")
+                    help="eval docs for the in-script merge verification, on top "
+                         "of the built-in probes (0 = skip entirely)")
     ap.add_argument("--untie", action="store_true",
                     help="write output.weight explicitly instead of relying on "
                          "llama.cpp's tied-embedding fallback")
@@ -295,20 +317,17 @@ def main() -> None:
 
     # ---- tokenizer -------------------------------------------------------- #
     ranks, tokens, merges = build_gpt2_mapped_vocab()
-    if args.verify:
-        verify_merges(ranks, merges, args.verify)
+    if args.verify and verify_merges(ranks, merges, args.verify) > 0:
+        raise SystemExit("merge table does not reproduce tiktoken — refusing to "
+                         "write a GGUF that tokenizes differently from training")
 
     writer = GGUFWriter(args.out, "llama")   # constructor already writes the
     # arch key ("general.architecture") — do NOT add it again (duplicate KV)
-    writer.add_string("general.name", "fullstack-gpt")
-    if hasattr(writer, "add_file_type"):
-        try:
-            ft = {"f32": C.LlamaFileType.ALL_F32,
-                  "f16": C.LlamaFileType.MOSTLY_F16,
-                  "bf16": C.LlamaFileType.MOSTLY_BF16}
-            writer.add_file_type(ft[args.dtype])
-        except Exception:  # noqa: BLE001 — cosmetic metadata, never fatal
-            pass
+    writer.add_string("general.name", "fullstack-gpt-chat" if args.chat else "fullstack-gpt")
+    ft = C.LlamaFileType
+    writer.add_file_type(ft.MOSTLY_Q8_0 if args.quantize == "q8_0" else
+                         {"f32": ft.ALL_F32, "f16": ft.MOSTLY_F16,
+                          "bf16": ft.MOSTLY_BF16}[args.dtype])
     writer.add_context_length(cfg.block_size)
     writer.add_embedding_length(cfg.d_model)
     writer.add_block_count(cfg.n_layers)
@@ -323,6 +342,11 @@ def main() -> None:
     writer.add_string(C.KEY_TOKENIZER_PRE, args.pre)
     writer.add_token_list(tokens)
     writer.add_token_merges(merges)
+    stop_id = stop_token_id(ranks)
+    writer.add_bos_token_id(stop_id)
+    writer.add_eos_token_id(stop_id)
+    writer.add_add_bos_token(False)     # training never saw a BOS token
+    writer.add_add_eos_token(False)
     if args.chat:
         # SFT models: the template MUST match data/chat.py (training), or the
         # model sees a prompt distribution it was never tuned on.
@@ -350,15 +374,15 @@ def main() -> None:
     r = GGUFReader(args.out)
     names = [t.name for t in r.tensors]
     # 9 tensors per block: attn_norm, attn_q, attn_k, attn_v, attn_output,
-    # ffn_norm, ffn_gate, ffn_up, ffn_down — plus embeddings + output_norm.
-    expect = (cfg.n_layers * 9) + 2
+    # ffn_norm, ffn_gate, ffn_up, ffn_down — plus embeddings + output_norm
+    # (+ output with --untie).
+    expect = (cfg.n_layers * 9) + 2 + int(args.untie)
     assert len(names) == expect, f"expected {expect} tensors, wrote {len(names)}"
     print(f"read-back: {len(names)} tensors OK "
           f"(e.g. {names[0]}, {names[1]}, ..., {names[-1]})")
-    print("\nnext (ollama):")
-    print("  cd scripts && ollama create fullstack-gpt -f Modelfile.fullstack "
-          "(edit FROM path first)")
-    print("  ollama run fullstack-gpt")
+    print("\nnext: prove it against llama.cpp, then load it in ollama:")
+    print(f"  uv run --with llama-cpp-python eval/gguf_parity.py --ckpt {args.ckpt} --gguf {args.out}")
+    print("  (scripts/export_gguf.sh does both, incl. ollama create + greedy parity)")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ __pycache__/
 # training outputs (checkpoints, tensorboard, logs)
 run/
 .smoke/
+.smoke_gguf/
 
 # data: raw downloads and token shards are multi-GB artifacts — the RECIPE
 # (acquire.py + tokenize_shard.py + config) is what's reproducible, not the bytes
