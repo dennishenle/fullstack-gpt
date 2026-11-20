@@ -28,7 +28,7 @@ and point --repo/--subset at it.
 Output layout (data_raw/, gitignored):
   train-000.txt, train-000.docs.jsonl   (docs joined by "\\n\\n")
   train-001.txt, ...
-  eval.txt                               (held-out; tokenized separately)
+  eval.txt, eval.docs.jsonl              (held-out; tokenized separately)
   acquire_report.json                    (files, bytes, doc counts)
 
 Why direct parquet download (hub + pyarrow) instead of `datasets.load_dataset`:
@@ -105,6 +105,7 @@ def main() -> None:
     part_idx = -1
     part = None
     offsets: list[int] = []  # byte offset of each doc start in the current part
+    eval_offsets: list[int] = []
     used_files: list[str] = []
 
     def rotate_part() -> None:
@@ -134,6 +135,7 @@ def main() -> None:
             # Eval carve-out: FIRST docs of the FIRST file only, until the
             # byte budget is met; these never reach a train part.
             if eval_bytes_written < args.eval_bytes:
+                eval_offsets.append(eval_bytes_written)
                 eval_bytes_written += len(data.encode("utf-8"))
                 with open(eval_path, "a", encoding="utf-8") as ef:
                     ef.write(data)
@@ -151,6 +153,9 @@ def main() -> None:
         (out / f"train-{part_idx:03d}.docs.jsonl").write_text(
             json.dumps(offsets), encoding="utf-8"
         )
+    # eval docs get the same sidecar, so tokenize_shard.py encodes eval
+    # documents exactly like train documents
+    (out / "eval.docs.jsonl").write_text(json.dumps(eval_offsets), encoding="utf-8")
 
     report = {
         "repo": args.repo,

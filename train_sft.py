@@ -47,7 +47,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from model.config import ModelConfig
 from model.gpt import GPT, autocast
 # reuse the pretraining machinery — one implementation of checkpoint/resume
-from train import load_checkpoint, lr_at, save_checkpoint, setup
+from train import load_checkpoint, lr_at, resolve_resume, save_checkpoint, setup
 
 import yaml
 
@@ -158,7 +158,8 @@ def main() -> None:
 
     start_step = 0
     if args.resume:
-        start_step, np_rng = load_checkpoint(run_dir, args.resume, model, optimizer)
+        start_step, np_rng = load_checkpoint(resolve_resume(run_dir, args.resume),
+                                             model, optimizer)
     else:
         load_pretrained(model, pathlib.Path(cfg_t["base_ckpt"]))
 

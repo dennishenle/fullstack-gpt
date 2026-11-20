@@ -119,6 +119,7 @@ class GPT(nn.Module):
         idx: torch.Tensor,
         targets: torch.Tensor | None = None,
         ignore_index: int = -100,
+        reduction: str = "mean",
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """idx: (B, T) token IDs, targets: (B, T) next-token IDs (or None).
 
@@ -130,6 +131,9 @@ class GPT(nn.Module):
         from the loss AND its mean. Pretraining never sets it (harmless
         default); SFT (train_sft.py) masks the prompt tokens with -100 so the
         model is graded only on assistant text — the whole point of SFT.
+
+        reduction="sum" returns the summed loss, for callers that average by
+        token count across several batches (eval, SFT grad accumulation).
         """
         B, T = idx.shape
         assert T <= self.cfg.block_size, (
@@ -160,6 +164,7 @@ class GPT(nn.Module):
                 logits.reshape(-1, logits.size(-1)),
                 targets.reshape(-1).long(),
                 ignore_index=ignore_index,
+                reduction=reduction,
             )
         return logits, loss
 

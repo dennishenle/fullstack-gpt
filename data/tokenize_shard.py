@@ -14,10 +14,15 @@ Plan §2.3 sets the spirit via HF_DATASETS_NUM_PROC=16). Each worker builds
 its own tiktoken encoder once (initializer) — the trie is ~MBs and must not
 be pickled per task.
 
-Doc boundaries: acquire.py wrote a docs.jsonl sidecar per train part; we
-encode whole documents and append doc_separator_ids() after each, so a
-document is never split mid-token and the stream has explicit (soft)
-boundaries. eval.txt is tokenized the same way into eval.bin + eval_meta.json.
+Doc boundaries: acquire.py wrote a docs.jsonl sidecar per part; we encode
+whole documents — each INCLUDING the blank line acquire.py ended it with —
+and append doc_separator_ids() after each, so a document is never split
+mid-token and every boundary reads `…<last token>\\n\\n` + `\\n\\n`. eval.txt is
+tokenized exactly the same way into eval.bin + eval_meta.json, so the eval
+stream has the distribution training sees.
+
+  uv run data/tokenize_shard.py              # eval + train shards
+  uv run data/tokenize_shard.py --eval-only  # re-tokenize just eval.bin
 """
 
 from __future__ import annotations
@@ -67,6 +72,16 @@ def _iter_docs(part_path: pathlib.Path):
         yield part_path, start, end
 
 
+def _read_docs(part_path: pathlib.Path) -> list[str]:
+    """All documents of a part (or eval.txt), using its docs.jsonl sidecar."""
+    docs = []
+    with open(part_path, "rb") as f:
+        for _, start, end in _iter_docs(part_path):
+            f.seek(start)
+            docs.append(f.read(end - start).decode("utf-8"))
+    return docs
+
+
 def tokenize_parts(raw_dir: pathlib.Path, out_dir: pathlib.Path, workers: int) -> dict:
     """Tokenize all train-*.txt parts into train shards; returns index data."""
     from data import tokenizer as tk  # parent process encoder (for the separator + counts)
@@ -75,16 +90,11 @@ def tokenize_parts(raw_dir: pathlib.Path, out_dir: pathlib.Path, workers: int) -
     if not parts:
         sys.exit(f"no train-*.txt parts in {raw_dir} — run data/acquire.py first")
 
-    sep = np.array(tk.doc_separator_ids(), dtype=np.uint32)
     files_meta, total_tokens = [], 0
 
     with mp.Pool(workers, initializer=_worker_init) as pool:
         for pi, part_path in enumerate(parts):
-            doc_texts = []
-            for p, start, end in _iter_docs(part_path):
-                with open(p, "rb") as f:
-                    f.seek(start)
-                    doc_texts.append(f.read(end - start).decode("utf-8"))
+            doc_texts = _read_docs(part_path)
             # imap keeps order = stream order, chunksize amortizes IPC overhead
             ids_iter = pool.imap(_encode_doc, doc_texts, chunksize=256)
 
@@ -115,21 +125,30 @@ def tokenize_parts(raw_dir: pathlib.Path, out_dir: pathlib.Path, workers: int) -
 
 
 def tokenize_eval(raw_dir: pathlib.Path, out_dir: pathlib.Path) -> dict:
-    """Tokenize eval.txt -> eval.bin + eval_meta.json (same helper, sequential:
-    the eval set is tiny and determinism matters more than throughput here)."""
+    """Tokenize eval.txt -> eval.bin + eval_meta.json with the train shards'
+    exact per-document encoding (sequential: the eval set is tiny and
+    determinism matters more than throughput here).
+
+    Doc boundaries come from the eval.docs.jsonl sidecar. data_raw/ written
+    before acquire.py produced one falls back to splitting on blank lines and
+    restoring each doc's trailing one — exact except for docs that contain a
+    blank line themselves (those get an extra separator)."""
     from data import tokenizer as tk
 
     src = raw_dir / "eval.txt"
     if not src.exists():
         sys.exit(f"{src} missing — run data/acquire.py first")
-    ids: list[int] = []
-    with open(src, encoding="utf-8") as f:
-        for doc in f.read().split("\n\n"):
-            if doc.strip():
-                ids.extend(tk.encode(doc) + tk.doc_separator_ids())
+    if (raw_dir / "eval.docs.jsonl").exists():
+        docs, bounds = _read_docs(src), "sidecar"
+    else:
+        docs = [d + "\n\n" for d in src.read_text(encoding="utf-8").split("\n\n") if d.strip()]
+        bounds = "blank-line split (no eval.docs.jsonl)"
+    sep = tk.doc_separator_ids()
+    ids = [i for doc in docs for i in tk.encode(doc) + sep]
     arr = np.array(ids, dtype=np.uint32)
     (out_dir / "eval.bin").write_bytes(arr.tobytes())
-    meta = {"n_tokens": int(arr.size), "dtype": "uint32"}
+    meta = {"n_tokens": int(arr.size), "dtype": "uint32", "n_docs": len(docs),
+            "doc_bounds": bounds}
     (out_dir / "eval_meta.json").write_text(json.dumps(meta, indent=2))
     return meta
 
@@ -139,6 +158,8 @@ def main() -> None:
     ap.add_argument("--raw-dir", default="data_raw")
     ap.add_argument("--out-dir", default="data_shards")
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--eval-only", action="store_true",
+                    help="re-tokenize eval.bin only (train shards untouched)")
     args = ap.parse_args()
 
     raw_dir, out_dir = pathlib.Path(args.raw_dir), pathlib.Path(args.out_dir)
@@ -146,7 +167,10 @@ def main() -> None:
 
     print("tokenizing eval split ...")
     eval_meta = tokenize_eval(raw_dir, out_dir)
-    print(f"eval: {eval_meta['n_tokens']/1e6:.2f}M tokens")
+    print(f"eval: {eval_meta['n_tokens']/1e6:.2f}M tokens, {eval_meta['n_docs']} docs "
+          f"({eval_meta['doc_bounds']})")
+    if args.eval_only:
+        return
 
     print("tokenizing train parts ...")
     index = tokenize_parts(raw_dir, out_dir, args.workers)
