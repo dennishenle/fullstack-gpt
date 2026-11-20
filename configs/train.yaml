@@ -19,19 +19,29 @@ model:
   dropout: 0.0             # single-pass web-scale regime: no data repetition -> no dropout
   tie_weights: true        # LM head shares the embedding matrix (see model/gpt.py docstring)
   attn_impl: sdpa          # FlashAttention-2 kernels via torch SDPA (see model/layers.py)
-  grad_checkpointing: true  # trade ~30% compute for VRAM headroom -> bigger micro-batch
+  # Recompute activations in backward: ~30% extra compute for VRAM headroom.
+  # Off: the bench showed the run is compute-bound (a bigger micro-batch
+  # bought no speed) and 8/64 used only 13 GB of 32 WITH it on, so the
+  # recompute was pure overhead. Re-run scripts/bench.sh to confirm VRAM.
+  grad_checkpointing: false
 
 training:
   seed: 1337
   # Effective batch = micro_batch × grad_accum sequences × block_size tokens.
   # 8 × 64 = 512 seqs × 1024 tokens ≈ 524k tokens/step (Plan §1 target).
-  # Bench comparison 2026-11-20 (30 steps each): 8/64 → 81.8k tok/s, 13.2 GB;
-  # 16/32 → 80.3k tok/s, 23.4 GB. Same effective batch, the run is
-  # compute-bound → 8/64 wins (same speed, 10 GB more VRAM headroom).
+  # Bench comparison 2026-11-20 (30 steps each, grad_checkpointing on):
+  # 8/64 → 81.8k tok/s, 13.2 GB; 16/32 → 80.3k tok/s, 23.4 GB. Same effective
+  # batch, the run is compute-bound → 8/64 wins (same speed, 10 GB more VRAM
+  # headroom).
   micro_batch: 8           # tune at the bench to just-below-OOM
   grad_accum: 64
   tokens_target: 2000000000   # 2B tokens (Plan §7 default; Chinchilla-ish for ~135-176M)
   max_steps: null         # null => derived from tokens_target / tokens-per-step
+  # epoch: shuffled single pass over non-overlapping windows (every token once).
+  # random: uniform random offsets WITH replacement (~40% of the data unseen
+  # at 2B of 2.16B tokens). Fixed per run: a resume uses the checkpoint's value.
+  sampling: epoch
+  decay_norms: false       # weight decay on 2-D weights only (RMSNorm gains excluded)
   lr: 5.0e-4
   min_lr: 1.0e-6          # cosine floor
   warmup_steps: 500

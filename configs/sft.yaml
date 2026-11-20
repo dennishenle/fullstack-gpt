@@ -1,15 +1,16 @@
 # ============================================================================
 # fullstack-gpt — SFT (instruction tuning) config, M7
 #
-# The `model:` block MUST match the pretrained checkpoint exactly (train_sft.py
-# verifies this against training_state.json and aborts on mismatch — a silent
-# shape drift here would load garbage).
+# The `model:` block MUST match the pretrained checkpoint's architecture
+# (train_sft.py verifies this against training_state.json and aborts on
+# mismatch — a silent shape drift here would load garbage). Runtime-only
+# fields (dropout, attn_impl, grad_checkpointing) may differ.
 #
 # Schedule rationale: SFT is a SHORT, GENTLE continuation of pretraining, not
-# a fresh run. lr ~1e-4 (10-20x below pretraining), a few hundred steps, small
-# effective batch (16 examples/step — SFT batches are sequences of very
-# different lengths, big batches just waste padding), and early-ish stopping
-# because the 52k alpaca set is small enough to overfit fast.
+# a fresh run. lr 1e-4 (5x below pretraining), one epoch, small effective
+# batch (16 examples/step — SFT batches are sequences of very different
+# lengths, big batches just waste padding), and no second epoch because the
+# ~14k Dolly examples are few enough to overfit fast.
 # ============================================================================
 
 model:
@@ -23,16 +24,17 @@ model:
   dropout: 0.0
   tie_weights: true
   attn_impl: sdpa
-  grad_checkpointing: true
+  grad_checkpointing: false  # short answers, micro-batch 8: activations are small
 
 sft:
   base_ckpt: run/latest      # pretrained weights to start from
   data_dir: data_sft
   out_dir: run_sft
   seed: 1337
-  max_steps: 900             # ~1 epoch over 14.3k examples at effective batch 16
+  max_steps: 900             # 1 epoch over 14.3k examples at effective batch 16
                              # (dolly-15k: 14,329 train / 494 eval after the split
-                             #  and the 1024-token cap; steps are fast: ~2-4 min total)
+                             #  and the 1024-token cap; steps are fast: ~2-4 min total).
+                             # Examples come in a seeded per-epoch shuffle, each once.
   micro_batch: 8             # examples per forward
   grad_accum: 2              # effective 16 examples/step
   lr: 1.0e-4
@@ -40,10 +42,10 @@ sft:
   warmup_steps: 20
   beta1: 0.9
   beta2: 0.95
-  weight_decay: 0.01         # gentler than pretraining: SFT is a small update
+  weight_decay: 0.01         # gentler than pretraining: SFT is a small update (2-D weights only)
   grad_clip: 1.0
   dtype: bf16
   val_interval: 100
   checkpoint_interval: 100
   log_interval: 10
-  eval_iters: 32             # eval batches per validation pass
+  eval_iters: 32             # eval batches per periodic validation (final = whole split)

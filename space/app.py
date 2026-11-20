@@ -68,9 +68,9 @@ def complete(prompt: str, temperature: float, max_tokens: int):
     input_ids = torch.tensor([ids], device=DEVICE)
     yield prompt
     for _ in range(max_tokens):
-        out = MODEL(input_ids[:, -MODEL.config.block_size:], temperature=temperature,
-                    max_new_tokens=1, do_sample=True)
-        input_ids = out  # append the sampled token
+        # one sampled token per call (generate crops the context to block_size)
+        input_ids = MODEL.generate(input_ids, max_new_tokens=1,
+                                   temperature=temperature, do_sample=True)
         yield TOK.decode(input_ids[0].tolist())
 
 
@@ -88,7 +88,7 @@ demo = gr.Interface(
         "A ~176M decoder-only GPT trained from scratch on FineWeb-Edu "
         "(educational project — see the model card for honest limitations)."
     ),
-    allow_flagging="never",
+    flagging_mode="never",
 )
 
 if __name__ == "__main__":
