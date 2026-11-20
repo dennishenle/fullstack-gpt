@@ -6,25 +6,32 @@ The ONLY differences from pretraining (train.py), and why:
    marker). Prompt tokens are set to -100 and skipped by cross-entropy. Train
    on the prompt and the model learns to generate fake user turns — the
    classic SFT failure mode. (model/gpt.py forward takes ignore_index.)
-2. SHORT, GENTLE schedule: lr 1e-4 (10-20x below pretraining), ~600 steps,
-   effective batch 16. SFT is a small correction on top of a pretrained
-   distribution, not a new run; a big lr or long schedule just destroys the
-   base model (catastrophic forgetting — you'd see chat formatting improve
-   while general text quality collapses).
-3. PER-BATCH padding to the longest example in the batch (answers are much
+2. TOKEN-WEIGHTED accumulation: a step's loss is the mean over ALL its
+   assistant tokens (backward_token_mean), however they fall into
+   micro-batches — averaging per-micro-batch means would weight 8 short
+   answers like 8 long ones.
+3. SHORT, GENTLE schedule: lr 1e-4 (5x below pretraining), ~1 epoch
+   (900 steps), effective batch 16. SFT is a small correction on top of a
+   pretrained distribution, not a new run; a big lr or long schedule just
+   destroys the base model (catastrophic forgetting — you'd see chat
+   formatting improve while general text quality collapses).
+4. EPOCH ORDER: every example once per epoch in a seeded order that is a
+   pure function of the step (data/loader.py EpochOrder) — random draws with
+   replacement would skip ~37% of Dolly in one epoch's worth of steps.
+5. PER-BATCH padding to the longest example in the batch (answers are much
    shorter than 1024; padding everything to block_size wastes 3-5x compute).
    Right-padding is SAFE here because attention is causal: real tokens never
    attend to the pad tail, and pad positions are -100 in the targets.
-4. Starts from the PRETRAINED weights (configs/sft.yaml base_ckpt), verified
-   shape-identical against that checkpoint's embedded config — a silent
-   architecture drift here would load garbage.
+6. Starts from the PRETRAINED weights (configs/sft.yaml base_ckpt), verified
+   architecture-identical against that checkpoint's embedded config — a
+   silent shape drift here would load garbage.
 
 Everything else — bf16 autocast + fp32 master weights, fused AdamW, grad
-accumulation, grad clipping, checkpoint/resume with exact RNG restore,
-TensorBoard — is the same machinery imported from train.py.
+clipping, checkpoint/resume, TensorBoard — is the same machinery imported
+from train.py.
 
 Usage:
-  uv run data/sft_prepare.py                 # once: alpaca -> data_sft/
+  uv run data/sft_prepare.py                 # once: dolly-15k -> data_sft/
   uv run train_sft.py                        # train (configs/sft.yaml)
   uv run train_sft.py --resume auto          # after any interruption
 """
@@ -44,10 +51,12 @@ from torch.utils.tensorboard import SummaryWriter
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+from data.loader import EpochOrder
 from model.config import ModelConfig
 from model.gpt import GPT, autocast
 # reuse the pretraining machinery — one implementation of checkpoint/resume
-from train import load_checkpoint, lr_at, resolve_resume, save_checkpoint, setup
+from train import (build_optimizer, load_checkpoint, lr_at, resolve_resume,
+                   save_checkpoint, setup, steps_done)
 
 import yaml
 
@@ -90,51 +99,79 @@ class SFTData:
 # --------------------------------------------------------------------------- #
 # Setup helpers
 # --------------------------------------------------------------------------- #
-def load_pretrained(model: GPT, ckpt: pathlib.Path) -> None:
-    """Load base weights, refusing to proceed on any architecture drift."""
+def load_pretrained(model: GPT, ckpt: pathlib.Path) -> dict:
+    """Load base weights, refusing to proceed on any architecture drift.
+    Runtime-only fields (grad_checkpointing, ...) may differ. Returns the
+    provenance recorded in every SFT checkpoint."""
     import safetensors.torch as st
 
     state = json.loads((ckpt / "training_state.json").read_text())
     base = ModelConfig.from_dict(state["model"])
-    if base.to_dict() != model.cfg.to_dict():
+    if base.architecture() != model.cfg.architecture():
         raise SystemExit(
             "configs/sft.yaml model section does not match the pretrained "
-            f"checkpoint:\n  checkpoint: {base.to_dict()}\n  config:     {model.cfg.to_dict()}"
+            f"checkpoint:\n  checkpoint: {base.architecture()}\n"
+            f"  config:     {model.cfg.architecture()}"
         )
     missing, unexpected = model.load_state_dict(
         st.load_file(str(ckpt / "model.safetensors")), strict=False
     )
     assert set(missing) <= {"lm_head.weight"} and not unexpected, (missing, unexpected)
-    print(f"loaded pretrained weights from {ckpt}")
+    resolved = ckpt.resolve()   # run/latest is a symlink that moves
+    print(f"loaded pretrained weights from {resolved} ({steps_done(state)} steps)")
+    return {"base_ckpt": str(resolved), "base_steps_done": steps_done(state)}
+
+
+def backward_token_mean(model: GPT, batches: list[tuple[torch.Tensor, torch.Tensor]],
+                        device: torch.device) -> float:
+    """Forward + backward over all micro-batches of ONE optimizer step, scaled
+    so the summed gradient is that of the mean loss over every assistant
+    token in the step. Returns that mean loss."""
+    n_targets = sum(int((y != -100).sum()) for _, y in batches)
+    total = 0.0
+    for x, y in batches:
+        x, y = x.to(device), y.to(device)
+        with autocast(device):
+            _, loss_sum = model(x, y, reduction="sum")  # ignore_index=-100: prompt masked out
+        (loss_sum / n_targets).backward()
+        total += loss_sum.item()
+    return total / n_targets
 
 
 @torch.no_grad()
-def eval_loss(model: GPT, data: SFTData, cfg_t: dict, device) -> float:
-    """Mean masked loss on a FIXED slice of the eval split (comparable curves)."""
+def eval_loss(model: GPT, data: SFTData, micro_batch: int, device: torch.device,
+              max_batches: int = 0) -> float:
+    """Token-weighted mean masked loss over the eval split in FIXED order
+    (comparable curves): the first max_batches batches, 0 = whole split."""
     model.eval()
-    losses = []
-    for b in range(cfg_t["eval_iters"]):
-        idxs = np.arange(b * cfg_t["micro_batch"], (b + 1) * cfg_t["micro_batch"]) % data.n
-        x, y = data.batch(idxs)
-        x, y = x.to(device), y.to(device)
+    n_batches = math.ceil(data.n / micro_batch)
+    if max_batches:
+        n_batches = min(n_batches, max_batches)
+    total, count = 0.0, 0
+    for b in range(n_batches):
+        x, y = data.batch(np.arange(b * micro_batch, min((b + 1) * micro_batch, data.n)))
         with autocast(device):
-            _, loss = model(x, y)
-        losses.append(loss.item())
+            _, loss_sum = model(x.to(device), y.to(device), reduction="sum")
+        total += loss_sum.item()
+        count += int((y != -100).sum())
     model.train()
-    return float(np.mean(losses))
+    return total / count
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="instruction tuning (M7)")
     ap.add_argument("--config", default="configs/sft.yaml")
     ap.add_argument("--resume", default=None, help="'auto' or a ckpt path")
-    ap.add_argument("--steps", type=int, default=None, help="stop after N steps (smoke)")
+    ap.add_argument("--steps", type=int, default=None,
+                    help="stop after N steps of the full schedule (the LR schedule "
+                         "still spans max_steps, like train.py --steps)")
     ap.add_argument("--run-dir", default=None, help="override sft.out_dir")
     args = ap.parse_args()
 
     raw = yaml.safe_load(open(args.config))
     cfg = ModelConfig.from_dict(raw["model"])
     cfg_t = raw["sft"]
+    max_steps = cfg_t["max_steps"]
     run_dir = pathlib.Path(args.run_dir or cfg_t["out_dir"])
     run_dir.mkdir(exist_ok=True)
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
@@ -144,81 +181,69 @@ def main() -> None:
 
     model = GPT(cfg).to(device)
     print(f"SFT: {cfg.n_params/1e6:.1f}M params | lr {cfg_t['lr']} | "
-          f"{cfg_t['max_steps']} steps | eff batch {cfg_t['micro_batch']*cfg_t['grad_accum']}")
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=cfg_t["lr"],
-        betas=(cfg_t["beta1"], cfg_t["beta2"]),
-        weight_decay=cfg_t["weight_decay"], fused=(device.type == "cuda"),
-    )
+          f"{max_steps} steps | eff batch {cfg_t['micro_batch']*cfg_t['grad_accum']}")
+    optimizer = build_optimizer(model, cfg_t, device, decay_norms=False)
 
     train_data = SFTData(pathlib.Path(cfg_t["data_dir"]), "train")
     eval_data = SFTData(pathlib.Path(cfg_t["data_dir"]), "eval")
+    order = EpochOrder(train_data.n, cfg_t["seed"])
     print(f"SFT data: {train_data.n} train / {eval_data.n} eval examples")
 
     start_step = 0
     if args.resume:
-        start_step, np_rng = load_checkpoint(resolve_resume(run_dir, args.resume),
-                                             model, optimizer)
+        path = resolve_resume(run_dir, args.resume)
+        state = json.loads((path / "training_state.json").read_text())
+        base = {k: state.get(k) for k in ("base_ckpt", "base_steps_done")}
+        start_step, np_rng = load_checkpoint(path, model, optimizer)
     else:
-        load_pretrained(model, pathlib.Path(cfg_t["base_ckpt"]))
+        base = load_pretrained(model, pathlib.Path(cfg_t["base_ckpt"]))
+    extra = {"stage": "sft", **base, "max_steps": max_steps, "lr": cfg_t["lr"],
+             "min_lr": cfg_t["min_lr"], "warmup_steps": cfg_t["warmup_steps"]}
 
-    n_steps = args.steps or cfg_t["max_steps"]
+    n_steps = args.steps or max_steps
     model.train()
     model.zero_grad(set_to_none=True)
     t0 = run_t0 = time.time()
     tokens_done = 0
 
     for step in range(start_step, n_steps):
-        lr = lr_at(step, cfg_t, n_steps)
+        lr = lr_at(step, cfg_t, max_steps)
         for g in optimizer.param_groups:
             g["lr"] = lr
 
         optimizer.zero_grad(set_to_none=True)
-        accum = 0.0
-        for _ in range(cfg_t["grad_accum"]):
-            idxs = np_rng.choice(train_data.n, size=cfg_t["micro_batch"], replace=False)
-            x, y = train_data.batch(idxs)
-            x, y = x.to(device), y.to(device)
-            with autocast(device):
-                _, loss = model(x, y)          # ignore_index=-100: prompt masked out
-            (loss / cfg_t["grad_accum"]).backward()
-            accum += loss.detach()
-            tokens_done += x.numel()
-
+        mb = cfg_t["micro_batch"]
+        batches = [train_data.batch(order.take((step * cfg_t["grad_accum"] + i) * mb, mb))
+                   for i in range(cfg_t["grad_accum"])]
+        train_loss = backward_token_mean(model, batches, device)
+        tokens_done += sum(x.numel() for x, _ in batches)
         gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg_t["grad_clip"])
         optimizer.step()
-        train_loss = (accum / cfg_t["grad_accum"]).item()
+        done = step + 1
 
-        if step % cfg_t["log_interval"] == 0 or step == n_steps - 1:
+        if step % cfg_t["log_interval"] == 0 or done == n_steps:
             dt = time.time() - t0
             tps = tokens_done / max(dt, 1e-9)
             t0, tokens_done = time.time(), 0
-            print(f"step {step+1:5d} | sft loss {train_loss:.4f} | lr {lr:.2e} | "
+            print(f"step {done:5d} | sft loss {train_loss:.4f} | lr {lr:.2e} | "
                   f"tok/s {tps/1e3:6.1f}k | gnorm {float(gnorm):.2f} | "
                   f"up {(time.time()-run_t0)/3600:.2f}h", flush=True)
             writer.add_scalar("sft/loss", train_loss, step)
             writer.add_scalar("sft/lr", lr, step)
 
-        if step > 0 and step % cfg_t["val_interval"] == 0:
-            vl = eval_loss(model, eval_data, cfg_t, device)
+        # periodic val + checkpoint skip the last step (covered below)
+        if done % cfg_t["val_interval"] == 0 and done < n_steps:
+            vl = eval_loss(model, eval_data, mb, device, cfg_t["eval_iters"])
             print(f"         val sft loss {vl:.4f}", flush=True)
             writer.add_scalar("sft/val_loss", vl, step)
 
-        if step > 0 and step % cfg_t["checkpoint_interval"] == 0:
-            save_checkpoint(run_dir, step, model, optimizer, cfg, np_rng,
-                            {"stage": "sft", "base_ckpt": cfg_t["base_ckpt"],
-                             "max_steps": n_steps, "lr": cfg_t["lr"],
-                             "min_lr": cfg_t["min_lr"],
-                             "warmup_steps": cfg_t["warmup_steps"]})
+        if done % cfg_t["checkpoint_interval"] == 0 and done < n_steps:
+            save_checkpoint(run_dir, done, model, optimizer, cfg, np_rng, extra)
 
-    vl = eval_loss(model, eval_data, cfg_t, device)
+    vl = eval_loss(model, eval_data, cfg_t["micro_batch"], device)
     print(f"final: step {n_steps} | val sft loss {vl:.4f} | ppl {math.exp(vl):.2f}")
     save_checkpoint(run_dir, n_steps, model, optimizer, cfg, np_rng,
-                    {"stage": "sft", "base_ckpt": cfg_t["base_ckpt"],
-                     "max_steps": n_steps, "lr": cfg_t["lr"],
-                     "min_lr": cfg_t["min_lr"], "warmup_steps": cfg_t["warmup_steps"],
-                     "final_val_loss": vl})
+                    {**extra, "final_val_loss": vl})
     writer.close()
 
 

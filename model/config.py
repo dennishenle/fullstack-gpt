@@ -29,6 +29,10 @@ class ModelConfig:
     attn_impl: str = "sdpa"      # "sdpa" = FlashAttention-2 via torch SDPA
     grad_checkpointing: bool = True  # recompute block activations in backward
 
+    # Knobs that change how the model RUNS, not what its weights mean: a
+    # checkpoint loads into a model whatever these were when it was saved.
+    RUNTIME_FIELDS = ("dropout", "attn_impl", "grad_checkpointing")
+
     # ------------------------------------------------------------------ #
     # Derived properties
     # ------------------------------------------------------------------ #
@@ -69,3 +73,8 @@ class ModelConfig:
     def to_dict(self) -> dict:
         """Plain dict (JSON/YAML-safe) — the shape the HF config mirrors 1:1."""
         return asdict(self)
+
+    def architecture(self) -> dict:
+        """The fields that define the weight shapes and their meaning — what
+        must match between a checkpoint and the model it is loaded into."""
+        return {k: v for k, v in asdict(self).items() if k not in self.RUNTIME_FIELDS}

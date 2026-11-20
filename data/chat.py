@@ -14,9 +14,9 @@ Modelfile, eval/sft_sample.py) stops generation on it. Template drift between
 training and inference is the classic SFT bug — everything imports THESE
 constants, so there is exactly one source of truth.
 
-Why "### Instruction/### Response": it's the alpaca convention the training
-data uses, it's unambiguous under BPE, and a 176M model has no capacity to
-spare for a fancy template it must also learn.
+Why "### Instruction/### Response": it's the alpaca-style convention, it's
+unambiguous under BPE, and a 176M model has no capacity to spare for a fancy
+template it must also learn.
 """
 
 from __future__ import annotations
@@ -37,9 +37,20 @@ def build_prompt(instruction: str, extra_input: str = "") -> str:
     return f"{INSTRUCTION_HEADER}{body}\n\n{RESPONSE_HEADER}"
 
 
-def build_example(instruction: str, extra_input: str, response: str) -> str:
-    """Full training text: prompt + response + end marker."""
-    return build_prompt(instruction, extra_input) + response.strip() + END_MARKER
+def encode_example(instruction: str, extra_input: str, response: str
+                   ) -> tuple[list[int], list[int]]:
+    """Training example -> (prompt ids, response ids incl. the end marker).
+
+    The three pieces are encoded SEPARATELY: the prompt then tokenizes
+    exactly like build_chat_prompt at inference, and `<|end|>` is always the
+    same token sequence. Glued onto the response, cl100k's regex would merge
+    it with trailing punctuation ('dog.<|end|>' -> '.<' '|' ... instead of
+    '<' '|' ...), so the stop signal would vary with the last character.
+    """
+    from data import tokenizer as tk
+
+    return (tk.encode(build_prompt(instruction, extra_input)),
+            tk.encode(response.strip()) + tk.encode(END_MARKER))
 
 
 def build_chat_prompt(instruction: str) -> str:
@@ -47,14 +58,17 @@ def build_chat_prompt(instruction: str) -> str:
     return build_prompt(instruction)
 
 
-# HF / GGUF chat_template (jinja), for AutoTokenizer.apply_chat_template and
-# ollama's chat API. Mirrors build_prompt/build_example byte-for-byte.
+# HF / GGUF chat_template (jinja), for AutoTokenizer.apply_chat_template.
+# Mirrors build_prompt + encode_example (contents stripped like training);
+# system messages are dropped — training never had one. Multi-turn chats
+# render each answer followed by `<|end|>` and a blank line, as
+# scripts/Modelfile.chat does for ollama.
 CHAT_TEMPLATE = (
     "{% for message in messages %}"
     "{% if message['role'] == 'user' %}"
-    "### Instruction:\n{{ message['content'] }}\n\n### Response:\n"
-    "{% else %}"
-    "{{ message['content'] }}<|end|>\n\n"
+    "### Instruction:\n{{ message['content'] | trim }}\n\n### Response:\n"
+    "{% elif message['role'] == 'assistant' %}"
+    "{{ message['content'] | trim }}<|end|>\n\n"
     "{% endif %}"
     "{% endfor %}"
 )
