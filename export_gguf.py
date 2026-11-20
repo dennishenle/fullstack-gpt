@@ -281,6 +281,10 @@ def main() -> None:
                     help="q8_0: near-lossless 8-bit blocks for big 2D weights "
                          "(norms stay F32) — ~4x smaller than f32, fine for "
                          "ollama; q4_K_M etc. need llama.cpp's llama-quantize")
+    ap.add_argument("--chat", action="store_true",
+                    help="SFT checkpoint: embed data/chat.py's chat template in "
+                         "the GGUF (tokenizer.chat_template) so chat-aware "
+                         "runtimes wrap prompts exactly like training did")
     args = ap.parse_args()
 
     device = torch.device("cpu")  # export is CPU-only: no VRAM stolen from a live run
@@ -319,6 +323,13 @@ def main() -> None:
     writer.add_string(C.KEY_TOKENIZER_PRE, args.pre)
     writer.add_token_list(tokens)
     writer.add_token_merges(merges)
+    if args.chat:
+        # SFT models: the template MUST match data/chat.py (training), or the
+        # model sees a prompt distribution it was never tuned on.
+        from data.chat import CHAT_TEMPLATE
+
+        writer.add_string(C.Keys.Tokenizer.CHAT_TEMPLATE, CHAT_TEMPLATE)
+        print("chat template embedded (tokenizer.chat_template)")
     if hasattr(writer, "add_token_scores"):
         writer.add_token_scores([0.0] * len(tokens))
     if hasattr(writer, "add_token_types"):

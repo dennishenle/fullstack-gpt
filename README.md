@@ -25,9 +25,14 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     hf/                       deploy bridge: HF config, modeling mirror,
                               tiktoken tokenizer wrapper (option A), export
     export_gguf.py            checkpoint -> llama.cpp GGUF (run it in ollama!)
+    data/chat.py              the ONE chat template (train + inference must match)
+    data/sft_prepare.py       dolly-15k -> masked token arrays (M7)
+    train_sft.py              instruction tuning: masked loss, short schedule (M7)
+    eval/sft_sample.py        chat-style sampling from an SFT checkpoint
     space/app.py              Gradio Space: one prompt -> one streaming completion
     scripts/                  thin wrappers; train.sh/resume.sh use systemd-inhibit
     test/smoke.py             synthetic end-to-end gate incl. byte-for-byte resume
+    test/sft_smoke.py         SFT gate: mask correctness (vs manual CE) + loop
 
 ## Quickstart
 
@@ -43,6 +48,18 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (q8_0 default)
     ollama run fullstack-gpt 'The water cycle is'
     scripts/export_hf.sh      # M6: checkpoint -> loadable HF repo dir
+
+## Instruction tuning (M7, optional, after the base run)
+
+    scripts/sft_prepare.sh    # dolly-15k -> data_sft/ (masked arrays, ~1 min)
+    uv run test/sft_smoke.py  # mask-correctness gate (synthetic, ~1 min)
+    scripts/train_sft.sh      # ~900 steps, minutes on the 5090
+    uv run eval/sft_sample.py --ckpt run_sft/latest \
+        --prompts "Name three prime numbers."
+    uv run export_gguf.py --ckpt run_sft/latest --out fullstack-gpt-chat.gguf \
+        --chat --quantize q8_0
+    ollama create fullstack-gpt-chat -f scripts/Modelfile.chat
+    ollama run fullstack-gpt-chat "Explain photosynthesis in one sentence."
 
 ## Locked decisions (Plan.md, 2026-11-18) and defaults taken
 
@@ -106,4 +123,10 @@ vault (`Projects/fullstack-gpt/Plan.md`).
       `gpt`, `tail -f run/train.log`); step-300 val ppl 168, curve healthy
 - [x] GGUF/ollama path — export_gguf.py + scripts/export_gguf.sh verified
       end-to-end on the step-300 checkpoint (q8_0, 193MB, generates in ollama)
+- [x] M7 SFT scaffolding — data/chat.py (one template), data/sft_prepare.py
+      (dolly-15k: 14,329 train / 494 eval examples, 2.34M tokens, masked),
+      train_sft.py (masked loss + short schedule, reuses checkpoint/resume),
+      eval/sft_sample.py, chat-template support in both exporters; smoke test
+      proves the mask matches a manual assistant-only CE
+- [ ] Run SFT after the base run finishes (configs/sft.yaml, ~900 steps)
 - [ ] M5 eval, M6 Hub + Space (after the run)

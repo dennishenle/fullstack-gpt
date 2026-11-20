@@ -107,13 +107,21 @@ class GPT(nn.Module):
     # Forward
     # ------------------------------------------------------------------ #
     def forward(
-        self, idx: torch.Tensor, targets: torch.Tensor | None = None
+        self,
+        idx: torch.Tensor,
+        targets: torch.Tensor | None = None,
+        ignore_index: int = -100,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """idx: (B, T) token IDs, targets: (B, T) next-token IDs (or None).
 
         Returns (logits (B, T, V), scalar loss). Loss is the mean cross-entropy
         over ALL positions: position t is graded on predicting targets[t] from
         tokens <= t (the dataloader already shifted by one — data/loader.py).
+
+        ignore_index: positions where targets == ignore_index are excluded
+        from the loss AND its mean. Pretraining never sets it (harmless
+        default); SFT (train_sft.py) masks the prompt tokens with -100 so the
+        model is graded only on assistant text — the whole point of SFT.
         """
         B, T = idx.shape
         assert T <= self.cfg.block_size, (
@@ -141,7 +149,9 @@ class GPT(nn.Module):
             # .reshape (not .view): targets is a shifted SLICE of the batch
             # tensor, hence non-contiguous — view() would refuse it.
             loss = F.cross_entropy(
-                logits.reshape(-1, logits.size(-1)), targets.reshape(-1).long()
+                logits.reshape(-1, logits.size(-1)),
+                targets.reshape(-1).long(),
+                ignore_index=ignore_index,
             )
         return logits, loss
 
