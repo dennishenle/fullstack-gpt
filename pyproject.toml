@@ -1,0 +1,38 @@
+# fullstack-gpt — uv-managed environment (Plan.md §2.1)
+#
+# Reproducibility story: `uv.lock` is the pin. A fresh machine restores the
+# whole environment with a single `uv sync` — no requirements.txt, no
+# hand-installed wheels. Python is pinned to 3.12 (not the system 3.13/3.14)
+# because every CUDA-wheel stack used here is battle-tested on 3.12.
+
+[project]
+name = "fullstack-gpt"
+version = "0.1.0"
+description = "Decoder-only GPT from scratch: tokenizer -> data -> model -> training -> eval -> Hugging Face deploy (learning project)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch>=2.8",             # CUDA tensors + fused AdamW + SDPA (FA2 kernels)
+    "transformers>=4.46",     # deploy bridge: PreTrainedModel/PreTrainedTokenizer base classes
+    "datasets>=3.0",           # not strictly required (acquire.py uses hub+parquet) but handy for inspection
+    "tokenizers>=0.20",        # HF tokenizer runtime (used by transformers; tiktoken is our actual tokenizer)
+    "tiktoken>=0.8",           # cl100k_base BPE — the tokenizer (Plan.md §2.2)
+    "safetensors>=0.4",        # checkpoint format
+    "tensorboard>=2.18",       # training curves
+    "gradio>=5.0",             # the Space app
+    "pyyaml>=6.0",             # configs/train.yaml parsing
+    "huggingface-hub>=0.26",   # dataset download + model push
+    "pyarrow>=18.0",           # parquet reading in acquire.py
+    "numpy>=1.26",             # memmap token shards + batch sampling
+]
+
+# PyTorch wheels come from the CUDA 12.8 index: the RTX 5090 is Blackwell
+# (sm_120), which needs cu128 kernels. `explicit = true` keeps every other
+# dependency on PyPI — only `torch` is routed to this index.
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }

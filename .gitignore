@@ -1,0 +1,18 @@
+# fullstack-gpt — gitignored artifacts
+# (Plan.md §3: run/ and data_shards/ are outputs, not source)
+
+.venv/
+__pycache__/
+*.pyc
+
+# training outputs (checkpoints, tensorboard, logs)
+run/
+.smoke/
+
+# data: raw downloads and token shards are multi-GB artifacts — the RECIPE
+# (acquire.py + tokenize_shard.py + config) is what's reproducible, not the bytes
+data_raw/
+data_shards/
+
+# HF export output (M6) — regenerable from a checkpoint via hf/export.py
+hf_export/

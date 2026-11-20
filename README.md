@@ -1,0 +1,77 @@
+# fullstack-gpt — from scratch, one dataset, one day
+
+A decoder-only GPT built end-to-end — tokenizer → data pipeline → model →
+training → eval → Hugging Face deploy — as a **learning project**. Small
+enough to finish in ≤ 1 day on a local RTX 5090 (32 GB), deployable to the
+Hub. The deliverable is *understanding the whole stack* plus a real,
+loadable model. Full rationale and milestones: the Plan note in the Obsidian
+vault (`Projects/fullstack-gpt/Plan.md`).
+
+## Layout
+
+    configs/train.yaml        THE knob file (model size, lr, token budget)
+    data/tokenizer.py         tiktoken cl100k_base wrappers (no trained tokenizer)
+    data/acquire.py           FineWeb-Edu slice + eval carve-out (M1)
+    data/tokenize_shard.py    raw text -> uint32 mmap shards + index (M2)
+    data/loader.py            random-window batches: (input, input-rolled-by-1)
+    data/sample.py            data acceptance report (round-trips, tokens/byte)
+    model/config.py           ModelConfig dataclass, YAML-driven
+    model/layers.py           RMSNorm / RoPE / SwiGLU / SDPA attention (the "why"s)
+    model/gpt.py              decoder stack, tied LM head, init, generate
+    train.py                  bf16 + fused AdamW + cosine LR + grad-accum +
+                              checkpoint/resume + TensorBoard + --bench gate
+    eval/perplexity.py        held-out perplexity (the headline number)
+    eval/sample.py            free-form completions at low/high temperature
+    hf/                       deploy bridge: HF config, modeling mirror,
+                              tiktoken tokenizer wrapper (option A), export
+    space/app.py              Gradio Space: one prompt -> one streaming completion
+    scripts/                  thin wrappers; train.sh/resume.sh use systemd-inhibit
+    test/smoke.py             synthetic end-to-end gate incl. byte-for-byte resume
+
+## Quickstart
+
+    scripts/uv_setup.sh       # uv sync (Python 3.12, torch cu128) + M0 checks
+    scripts/e2e_smoke.sh      # ~2 min synthetic gate: no download, no real training
+    scripts/acquire_data.sh   # M1: ~10 GB FineWeb-Edu slice (needs your go)
+    scripts/tokenize.sh       # M2: shards + acceptance report
+    scripts/bench.sh          # M3 gate: real tok/s + VRAM + <=18h projection
+    tmux new -s gpt 'scripts/train.sh | tee -a run/train.log'
+    scripts/resume.sh         # after any sleep/reboot: exact resume
+    uv run eval/perplexity.py --ckpt run/latest
+    uv run eval/sample.py --ckpt run/latest --prompts "The water cycle is"
+    scripts/export_hf.sh      # M6: checkpoint -> loadable HF repo dir
+
+## Locked decisions (Plan.md, 2026-11-18) and defaults taken
+
+- tiktoken `cl100k_base` (100,256 vocab), tokenizer NOT trained.
+- One dataset: FineWeb-Edu `sample-10BT` (education-tilted → small models
+  read it better).
+- 12-layer default (~176M incl. embeddings; safe variant 10-layer ~135M) —
+  final call made by the 30-step bench, config-only either way.
+- Token target 2B (Chinchilla-ish), lr 5e-4 cosine → 1e-6, warmup 500,
+  wd 0.1, clip 1.0, effective batch ~524k tokens (8 × 64 × 1024).
+- uv on Python 3.12, `uv.lock` committed = the reproducibility pin.
+
+## Deliberate engineering notes (the honest footnotes)
+
+- **Attention kernels:** "Flash Attention 2" is reached via
+  `F.scaled_dot_product_attention`, which dispatches to the FA2 CUDA
+  kernels — same memory-bound fused math, no separate flash-attn build
+  (that build is the single most fragile install in this stack). train.py
+  prints which backend actually ran.
+- **uint32 shards, not uint16:** cl100k IDs reach 100,255 > uint16's 65,535.
+  The classic footgun here; mmap keeps the RAM cost flat anyway.
+- **Doc boundaries are soft:** cl100k's real EOT token (id 100257) is outside
+  the 100,256 vocab the plan locked, so documents are separated by newline
+  tokens. A training window can straddle two documents — small, documented
+  junction noise at this scale.
+- **No KV cache in generate()** at 1024 context and 12 layers a full forward
+  is milliseconds on the 5090; the cache would triple the attention code for
+  nothing a Space visitor can perceive.
+
+## Status
+
+- [x] Environment scaffolded (uv, Python 3.12, torch cu128) — M0
+- [x] Full codebase (tokenizer → deploy bridge) with commented "why"s
+- [ ] M1 data slice (needs ~10 GB download — awaiting go-ahead)
+- [ ] M2 shards, M3 bench, M4 training run, M5 eval, M6 Hub + Space
