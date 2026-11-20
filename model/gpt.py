@@ -29,6 +29,14 @@ from model.config import ModelConfig
 from model.layers import CausalSelfAttention, RotaryEmbedding, RMSNorm, SwiGLU
 
 
+def autocast(device: torch.device):
+    """bf16 autocast for every forward pass (train, SFT, eval) — CUDA only.
+    CPU bf16 kernels are emulated on many CPUs (~250x slower measured on an
+    M-series Mac), and CPU runs are smoke tests, so they stay fp32."""
+    return torch.autocast(device_type=device.type, dtype=torch.bfloat16,
+                          enabled=device.type == "cuda")
+
+
 class Block(nn.Module):
     """One pre-norm transformer block (attn + FFN with residual connections).
 

@@ -45,7 +45,7 @@ from torch.utils.tensorboard import SummaryWriter
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from model.config import ModelConfig
-from model.gpt import GPT
+from model.gpt import GPT, autocast
 # reuse the pretraining machinery — one implementation of checkpoint/resume
 from train import load_checkpoint, lr_at, save_checkpoint, setup
 
@@ -117,7 +117,7 @@ def eval_loss(model: GPT, data: SFTData, cfg_t: dict, device) -> float:
         idxs = np.arange(b * cfg_t["micro_batch"], (b + 1) * cfg_t["micro_batch"]) % data.n
         x, y = data.batch(idxs)
         x, y = x.to(device), y.to(device)
-        with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+        with autocast(device):
             _, loss = model(x, y)
         losses.append(loss.item())
     model.train()
@@ -179,7 +179,7 @@ def main() -> None:
             idxs = np_rng.choice(train_data.n, size=cfg_t["micro_batch"], replace=False)
             x, y = train_data.batch(idxs)
             x, y = x.to(device), y.to(device)
-            with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+            with autocast(device):
                 _, loss = model(x, y)          # ignore_index=-100: prompt masked out
             (loss / cfg_t["grad_accum"]).backward()
             accum += loss.detach()

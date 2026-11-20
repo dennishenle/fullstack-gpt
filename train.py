@@ -52,7 +52,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from data.loader import EvalStream, TokenStream
 from model.config import ModelConfig
-from model.gpt import GPT
+from model.gpt import GPT, autocast
 
 
 # =========================================================================== #
@@ -310,7 +310,7 @@ def main() -> None:
         accum_loss = 0.0
         for _ in range(cfg_t["grad_accum"]):
             x, y = train_stream.get_batch(cfg_t["micro_batch"], cfg.block_size, device, np_rng)
-            with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+            with autocast(device):
                 _, loss = model(x, y)
             (loss / cfg_t["grad_accum"]).backward()
             accum_loss += loss.detach()

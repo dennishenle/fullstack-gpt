@@ -28,7 +28,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from data.loader import EvalStream
 from model.config import ModelConfig
-from model.gpt import GPT
+from model.gpt import GPT, autocast
 
 
 def load_model(ckpt: pathlib.Path, device: torch.device) -> GPT:
@@ -68,7 +68,7 @@ def main() -> None:
     print(f"eval stream: {stream.n_tokens:,} tokens")
 
     losses = []
-    with torch.autocast(device_type=device.type, dtype=torch.bfloat16):
+    with autocast(device):
         for i, (x, y) in enumerate(stream.batches(args.batch_size, cfg.block_size, device)):
             if args.batches and i >= args.batches:
                 break
