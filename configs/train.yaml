@@ -25,7 +25,10 @@ training:
   seed: 1337
   # Effective batch = micro_batch × grad_accum sequences × block_size tokens.
   # 8 × 64 = 512 seqs × 1024 tokens ≈ 524k tokens/step (Plan §1 target).
-  micro_batch: 8          # tune at the bench to just-below-OOM
+  # Bench comparison 2026-11-20 (30 steps each): 8/64 → 81.8k tok/s, 13.2 GB;
+  # 16/32 → 80.3k tok/s, 23.4 GB. Same effective batch, the run is
+  # compute-bound → 8/64 wins (same speed, 10 GB more VRAM headroom).
+  micro_batch: 8           # tune at the bench to just-below-OOM
   grad_accum: 64
   tokens_target: 2000000000   # 2B tokens (Plan §7 default; Chinchilla-ish for ~135-176M)
   max_steps: null         # null => derived from tokens_target / tokens-per-step
