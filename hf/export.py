@@ -57,7 +57,7 @@ end-to-end learning project: tokenizer -> data pipeline -> model -> training
   FlashAttention-2 via torch SDPA, bf16 autocast + fp32 master weights.
 - **Tokenizer:** tiktoken `cl100k_base` (100,256 vocab), loaded via the
   bundled custom wrapper — no custom tokenizer was trained.
-- **Data:** FineWeb-Edu `sample-10BT` slice, ~{train_gb} GB raw text,
+- **Data:** FineWeb-Edu slice (`CC-MAIN-2024-10` snapshot), ~{train_gb} GB raw text,
   {train_tokens:.2f}B training tokens, fixed 20 MiB held-out eval split
   carved before tokenization.
 - **Training:** AdamW (fused), lr {lr} -> {min_lr} cosine, warmup {warmup}

@@ -44,8 +44,12 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 ## Locked decisions (Plan.md, 2026-11-18) and defaults taken
 
 - tiktoken `cl100k_base` (100,256 vocab), tokenizer NOT trained.
-- One dataset: FineWeb-Edu `sample-10BT` (education-tilted → small models
-  read it better).
+- One dataset: FineWeb-Edu (education-tilted → small models read it better).
+  Shards come from the public `CC-MAIN-2024-10` snapshot of
+  HuggingFaceFW/fineweb-edu — the `sample-10BT` subset lives in a separate
+  GATED repo (`fineweb-edu-sample`, needs HF login + accepted terms), so we
+  default to the ungated main repo (same edu-filtered text, see
+  data/acquire.py docstring).
 - 12-layer default (~176M incl. embeddings; safe variant 10-layer ~135M) —
   final call made by the 30-step bench, config-only either way.
 - Token target 2B (Chinchilla-ish), lr 5e-4 cosine → 1e-6, warmup 500,
@@ -73,5 +77,15 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 
 - [x] Environment scaffolded (uv, Python 3.12, torch cu128) — M0
 - [x] Full codebase (tokenizer → deploy bridge) with commented "why"s
-- [ ] M1 data slice (needs ~10 GB download — awaiting go-ahead)
-- [ ] M2 shards, M3 bench, M4 training run, M5 eval, M6 Hub + Space
+- [x] Smoke gate passed on synthetic data: round-trips, one-shift batches,
+      loss decrease, BYTE-FOR-BYTE resume, generate, HF wrapper parity
+- [x] M1 data slice — done 2026-11-20: 10.75 GB raw text (2,097,136 docs,
+      CC-MAIN-2024-10, 4 parquet shards), 21 MB held-out eval carved before
+      tokenization, tokens/byte = 0.201
+- [x] M2 shards — done 2026-11-20: 2,160,075,564 train tokens in 10 uint32
+      shards (~216M each, IDs spot-checked < 100,256) + 4.21M-token eval.bin;
+      acceptance report via `uv run data/sample.py`
+- [x] HF deploy bridge verified end-to-end on a test checkpoint: mirror
+      logits exact, AutoModelForCausalLM + AutoTokenizer round-trip
+- [ ] M3 bench (30 steps → tok/s, VRAM, ≤18h verdict: 12L vs 10L)
+- [ ] M4 training run, M5 eval, M6 Hub + Space
