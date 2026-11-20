@@ -7,8 +7,12 @@ the model card, and it is computed on the FIXED eval stream (data/loader.py
 EvalStream: deterministic batches), so numbers are comparable across runs
 and checkpoints.
 
+The same mean_eval_loss() backs train.py's periodic and final validation,
+so the final_val_loss stored in a checkpoint (and quoted on the model card)
+is exactly what this script prints for the whole split.
+
 Usage:
-  uv run eval/perplexity.py --ckpt run/latest
+  uv run eval/perplexity.py --ckpt run/latest              # whole eval split
   uv run eval/perplexity.py --ckpt run/latest --batches 200
 """
 
@@ -52,12 +56,32 @@ def load_model(ckpt: pathlib.Path, device: torch.device) -> GPT:
 
 
 @torch.no_grad()
+def mean_eval_loss(model: GPT, stream: EvalStream, batch_size: int, block_size: int,
+                   device: torch.device, max_batches: int = 0) -> float:
+    """Token-weighted mean loss over the eval stream's first max_batches
+    batches (0 = all of them), bf16 autocast like training. Token-weighted
+    (sum / count, not a mean of batch means), so the whole-split number does
+    not depend on batch_size."""
+    was_training = model.training
+    model.eval()
+    total, count = 0.0, 0
+    with autocast(device):
+        for i, (x, y) in enumerate(stream.batches(batch_size, block_size, device)):
+            if max_batches and i >= max_batches:
+                break
+            _, loss = model(x, y, reduction="sum")
+            total += loss.item()
+            count += y.numel()
+    model.train(was_training)
+    return total / count
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Held-out perplexity (Plan §2.6).")
     ap.add_argument("--ckpt", default="run/latest", help="checkpoint dir or 'run/latest'")
     ap.add_argument("--shards-dir", default="data_shards")
     ap.add_argument("--batch-size", type=int, default=16)
-    ap.add_argument("--batches", type=int, default=100, help="0 = whole eval split")
+    ap.add_argument("--batches", type=int, default=0, help="0 = whole eval split")
     args = ap.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -67,18 +91,10 @@ def main() -> None:
     stream = EvalStream(args.shards_dir)
     print(f"eval stream: {stream.n_tokens:,} tokens")
 
-    losses = []
-    with autocast(device):
-        for i, (x, y) in enumerate(stream.batches(args.batch_size, cfg.block_size, device)):
-            if args.batches and i >= args.batches:
-                break
-            _, loss = model(x, y)
-            losses.append(loss.item())
-
-    mean = sum(losses) / len(losses)
+    mean = mean_eval_loss(model, stream, args.batch_size, cfg.block_size, device, args.batches)
     # bits-per-token for cross-corpus comparison (e.g. against FineWeb reports)
     bpt = mean * math.log2(math.e)
-    print(f"\nbatches evaluated : {len(losses)}")
+    print(f"\nbatches evaluated : {args.batches or 'all'}")
     print(f"eval loss         : {mean:.4f}")
     print(f"perplexity        : {math.exp(mean):.2f}")
     print(f"bits per token    : {bpt:.3f}")

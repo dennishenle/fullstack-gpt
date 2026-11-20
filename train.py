@@ -19,13 +19,16 @@ Key "why"s (full math lives in model/):
   full rate. No GradScaler needed — that's an fp16 tool (bf16 has fp32-range
   exponent, gradients don't overflow).
 - Fused AdamW: one CUDA kernel per step instead of one per parameter tensor —
-  at ~300 tensors that's a real speedup at our step time.
+  at ~300 tensors that's a real speedup at our step time. Weight decay only
+  on the 2-D weight matrices (build_optimizer).
 - Gradient accumulation: 8 micro-batches × 64 accum = 512×1024 tokens per
   optimizer step ≈ 524k tokens (Plan §1); each micro-batch backward is scaled
   by 1/grad_accum so the accumulated gradient equals the true big-batch mean.
-- Byte-for-byte resume (M3 acceptance): we save the model, optimizer, step,
-  LR schedule state, AND the numpy+torch RNG states; on resume the data
-  order and any sampling are identical, so the next-step loss matches to
+- Data: a shuffled single pass over non-overlapping windows
+  (data/loader.py WindowSampler) — every token seen once, none twice.
+- Byte-for-byte resume (M3 acceptance): we save the model, optimizer, the
+  number of finished steps, AND the numpy+torch RNG states; the window order
+  is a pure function of the step, so the next-step loss matches to
   floating-point identity (kernel-level nondeterminism in FA2/atomic adds
   can still wiggle the last bits on some kernels — that's below the noise
   floor of any training decision).
@@ -50,9 +53,16 @@ import numpy as np
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
-from data.loader import EvalStream, TokenStream
+from data.loader import EvalStream, TokenStream, WindowSampler
+from eval.perplexity import mean_eval_loss
 from model.config import ModelConfig
 from model.gpt import GPT, autocast
+
+# Data-sampling and optimizer-layout choices are fixed for a run's lifetime —
+# changing them mid-run breaks exact resume — so a resumed run takes them from
+# its checkpoint, not from the yaml. Checkpoints written before these keys
+# existed (the original M4 run) get the behaviour they were started with.
+LEGACY_RECIPE = {"sampling": "random", "decay_norms": True}
 
 
 # =========================================================================== #
@@ -75,6 +85,19 @@ def max_steps_from_tokens(training: dict, tokens_per_step: int) -> int:
     if training.get("max_steps"):
         return int(training["max_steps"])
     return math.ceil(training["tokens_target"] / tokens_per_step)
+
+
+def run_recipe(cfg_t: dict, resume_state: dict | None) -> dict:
+    """{sampling, decay_norms} for this run: from the yaml for a fresh run,
+    from the checkpoint (LEGACY_RECIPE where it predates the keys) on resume."""
+    if resume_state is not None:
+        recipe = {k: resume_state.get(k, v) for k, v in LEGACY_RECIPE.items()}
+    else:
+        recipe = {"sampling": cfg_t.get("sampling", "epoch"),
+                  "decay_norms": bool(cfg_t.get("decay_norms", False))}
+    if recipe["sampling"] not in ("epoch", "random"):
+        raise SystemExit(f"training.sampling must be 'epoch' or 'random', got {recipe['sampling']!r}")
+    return recipe
 
 
 # =========================================================================== #
@@ -112,8 +135,27 @@ def setup(seed: int) -> torch.device:
 
 
 # =========================================================================== #
-# [C] LR schedule (warmup + cosine, Plan §2.5)
+# [C] Optimizer + LR schedule (warmup + cosine, Plan §2.5)
 # =========================================================================== #
+def build_optimizer(model: torch.nn.Module, cfg_t: dict, device: torch.device,
+                    decay_norms: bool) -> torch.optim.AdamW:
+    """Fused AdamW (one multi-tensor kernel per step) with decoupled weight
+    decay on the 2-D weight matrices only. 1-D params (the RMSNorm gains)
+    get none: decay would pull the gains toward 0 with no regularizing
+    benefit — the GPT-2/LLaMA convention. decay_norms=True is the single-group
+    layout of runs started before this split; their optimizer state only
+    loads into that layout."""
+    params = list(model.parameters())   # tied wte/lm_head appears once
+    wd = cfg_t["weight_decay"]
+    if decay_norms:
+        groups = [{"params": params, "weight_decay": wd}]
+    else:
+        groups = [{"params": [p for p in params if p.dim() >= 2], "weight_decay": wd},
+                  {"params": [p for p in params if p.dim() < 2], "weight_decay": 0.0}]
+    return torch.optim.AdamW(groups, lr=cfg_t["lr"], betas=(cfg_t["beta1"], cfg_t["beta2"]),
+                             fused=(device.type == "cuda"))
+
+
 def lr_at(step: int, cfg_t: dict, max_steps: int) -> float:
     """Warmup linearly from ~0 to lr over warmup_steps (early updates on a
     random init would otherwise shock the network — GPT-2's reason for
@@ -130,7 +172,7 @@ def lr_at(step: int, cfg_t: dict, max_steps: int) -> float:
 # [H] Checkpointing & resume
 # =========================================================================== #
 def save_checkpoint(
-    run_dir: pathlib.Path, step: int, model: GPT, optimizer: torch.optim.Optimizer,
+    run_dir: pathlib.Path, steps_done: int, model: GPT, optimizer: torch.optim.Optimizer,
     cfg: ModelConfig, np_rng: np.random.Generator, extra: dict,
 ) -> pathlib.Path:
     """Persist everything needed for EXACT resume (M3: byte-for-byte next loss):
@@ -138,14 +180,15 @@ def save_checkpoint(
       mmap-friendly format the plan mandates,
     - optimizer state (torch.save .pt — AdamW moments are plain tensors but
       safetensors refuses non-tensor metadata; .pt is fine for local files),
-    - RNG states (numpy bit-generator + torch CPU/CUDA): without these the
-      resumed run would sample DIFFERENT data and the loss wouldn't match,
-    - a tiny training_state.json with step + config snapshot.
+    - RNG states (numpy bit-generator + torch CPU/CUDA): without these a
+      resumed random-window run would sample DIFFERENT data,
+    - a tiny training_state.json with steps_done (optimizer steps INSIDE this
+      checkpoint = the loop index to resume at) + config snapshot.
     Also updates run/latest -> the newest checkpoint (what --resume auto loads).
     """
     import safetensors.torch as st
 
-    ckpt = run_dir / f"ckpt_{step:06d}"
+    ckpt = run_dir / f"ckpt_{steps_done:06d}"
     ckpt.mkdir(parents=True, exist_ok=True)
     # Weight TIED models: wte.weight and lm_head.weight are the SAME tensor
     # (model/gpt.py); safetensors refuses shared tensors and we don't want
@@ -165,33 +208,47 @@ def save_checkpoint(
         ckpt / "rng.pt",
     )
     (ckpt / "training_state.json").write_text(json.dumps(
-        {"step": step, "model": cfg.to_dict(), **extra}, indent=2
+        {"steps_done": steps_done, "model": cfg.to_dict(), **extra}, indent=2
     ))
     latest = run_dir / "latest"
     if latest.exists() or latest.is_symlink():
         latest.unlink()
     # symlink target must be relative TO THE SYMLINK'S DIRECTORY (run/), i.e.
-    # just the dir NAME — passing the full run_dir/ckpt path here made
-    # `latest -> run/ckpt_...` resolve to run/run/ckpt_... and broke every
-    # --resume auto (only visible with a RELATIVE --run-dir like the real
-    # `run`; the smoke test's absolute paths masked it). Repaired 2026-11-20.
+    # just the dir NAME — a full run_dir/ckpt path resolves to run/run/ckpt_...
+    # for a RELATIVE --run-dir like the real `run`.
     latest.symlink_to(ckpt.name)
     return ckpt
 
 
+def resolve_resume(run_dir: pathlib.Path, resume: str) -> pathlib.Path:
+    """--resume auto|<path> -> the checkpoint directory."""
+    path = run_dir / "latest" if resume == "auto" else pathlib.Path(resume)
+    if not (path / "training_state.json").exists():
+        raise SystemExit(f"--resume {resume}: no checkpoint at {path}")
+    return path
+
+
+def steps_done(state: dict) -> int:
+    """Optimizer steps contained in a checkpoint. Checkpoints from before the
+    steps_done key stored `step`: the index of the last finished step for
+    periodic saves (one less than the count), the count for the final save
+    (== max_steps). The final save of a --steps-truncated run is
+    indistinguishable from a periodic one and resumes one step late — only
+    smoke tests ever made those."""
+    if "steps_done" in state:
+        return int(state["steps_done"])
+    step = int(state["step"])
+    return step + 1 if step < int(state.get("max_steps", step)) else step
+
+
 def load_checkpoint(
-    run_dir: pathlib.Path, resume: str, model: GPT, optimizer: torch.optim.Optimizer,
+    path: pathlib.Path, model: GPT, optimizer: torch.optim.Optimizer,
 ) -> tuple[int, np.random.Generator]:
-    """--resume auto|<path> -> (restored step, restored data RNG).
+    """Checkpoint dir -> (loop index to resume at, restored data RNG).
     Restores model+optimizer+RNG so the next step is identical to an
     uninterrupted run (see save_checkpoint docstring)."""
     import safetensors.torch as st
 
-    path = pathlib.Path(resume)
-    if resume == "auto":
-        path = run_dir / "latest"
-        if not path.exists():
-            raise SystemExit("--resume auto but no run/latest checkpoint exists")
     state = json.loads((path / "training_state.json").read_text())
     missing, unexpected = model.load_state_dict(
         st.load_file(str(path / "model.safetensors")), strict=False
@@ -207,29 +264,9 @@ def load_checkpoint(
         torch.cuda.set_rng_state_all(rng_state["cuda"])
     np_rng = np.random.default_rng()
     np_rng.bit_generator.state = rng_state["numpy"]
-    print(f"resumed from {path} at step {state['step']}")
-    return int(state["step"]), np_rng
-
-
-# =========================================================================== #
-# [F] Validation
-# =========================================================================== #
-@torch.no_grad()
-def estimate_val_loss(
-    model: GPT, eval_stream: EvalStream, cfg_t: dict, cfg: ModelConfig, device: torch.device
-) -> float:
-    """Mean held-out loss over eval_iters deterministic batches (Plan §2.5).
-    Reported as perplexity = exp(loss): the effective vocabulary size the
-    model 'hesitates between' at each step — the headline model-card number."""
-    model.eval()
-    losses = []
-    for i, (x, y) in enumerate(eval_stream.batches(cfg_t["micro_batch"], cfg.block_size, device)):
-        if i >= cfg_t["eval_iters"]:
-            break
-        _, loss = model(x, y)
-        losses.append(loss.item())
-    model.train()
-    return float(np.mean(losses))
+    done = steps_done(state)
+    print(f"resumed from {path}: {done} steps done")
+    return done, np_rng
 
 
 # =========================================================================== #
@@ -257,6 +294,11 @@ def main() -> None:
     run_dir.mkdir(exist_ok=True)
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
 
+    resume_path = resolve_resume(run_dir, args.resume) if args.resume else None
+    resume_state = (json.loads((resume_path / "training_state.json").read_text())
+                    if resume_path else None)
+    recipe = run_recipe(cfg_t, resume_state)
+
     # [B] setup -------------------------------------------------------------- #
     device = setup(cfg_t["seed"])
     np_rng = np.random.default_rng(cfg_t["seed"])
@@ -266,29 +308,38 @@ def main() -> None:
     # [C] model / optimizer --------------------------------------------------- #
     model = GPT(cfg).to(device)
     print(f"params: {cfg.n_params/1e6:.1f}M  |  ~{tokens_per_step/1e3:.0f}k tokens/step  "
-          f"|  max_steps {max_steps} for {cfg_t['tokens_target']/1e9:.1f}B tokens")
-
-    # fused AdamW: one multi-tensor kernel per step; decoupled weight decay
-    # (AdamW) so decay doesn't interact with the Adam moments (Plan §2.5).
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=cfg_t["lr"], betas=(cfg_t["beta1"], cfg_t["beta2"]),
-        weight_decay=cfg_t["weight_decay"], fused=(device.type == "cuda"),
-    )
+          f"|  max_steps {max_steps} for {cfg_t['tokens_target']/1e9:.1f}B tokens  "
+          f"|  sampling {recipe['sampling']}, decay_norms {recipe['decay_norms']}")
+    optimizer = build_optimizer(model, cfg_t, device, recipe["decay_norms"])
 
     # [D] data ---------------------------------------------------------------- #
     train_stream = TokenStream(cfg_t["shards_dir"])
     eval_stream = EvalStream(cfg_t["shards_dir"])
+    sampler = (WindowSampler(train_stream, cfg.block_size, cfg_t["seed"])
+               if recipe["sampling"] == "epoch" else None)
     print(f"train stream: {len(train_stream):,} tokens  |  eval: {eval_stream.n_tokens:,} tokens")
+
+    def train_batch(step: int, micro: int) -> tuple[torch.Tensor, torch.Tensor]:
+        if sampler is not None:
+            first = (step * cfg_t["grad_accum"] + micro) * cfg_t["micro_batch"]
+            return sampler.get_batch(first, cfg_t["micro_batch"], device)
+        return train_stream.get_batch(cfg_t["micro_batch"], cfg.block_size, device, np_rng)
 
     # [H] resume -------------------------------------------------------------- #
     start_step = 0
-    if args.resume:
-        start_step, np_rng = load_checkpoint(run_dir, args.resume, model, optimizer)
+    if resume_path:
+        start_step, np_rng = load_checkpoint(resume_path, model, optimizer)
 
     # [I] bench mode / partial-step helper -------------------------------------- #
     bench = args.bench
     n_steps = args.steps or (cfg_t["bench_steps"] if bench else max_steps)
+
+    # `extra` records the training hyperparams alongside the weights so the
+    # model card at export time has REAL numbers, not reconstructions.
+    extra = {"tokens_per_step": tokens_per_step, "max_steps": max_steps,
+             "lr": cfg_t["lr"], "min_lr": cfg_t["min_lr"],
+             "warmup_steps": cfg_t["warmup_steps"],
+             "tokens_target": cfg_t["tokens_target"], **recipe}
 
     # [E/F/G] the loop ---------------------------------------------------------- #
     model.train()
@@ -308,8 +359,8 @@ def main() -> None:
         # ---- gradient accumulation over micro-batches ---- #
         optimizer.zero_grad(set_to_none=True)
         accum_loss = 0.0
-        for _ in range(cfg_t["grad_accum"]):
-            x, y = train_stream.get_batch(cfg_t["micro_batch"], cfg.block_size, device, np_rng)
+        for micro in range(cfg_t["grad_accum"]):
+            x, y = train_batch(step, micro)
             with autocast(device):
                 _, loss = model(x, y)
             (loss / cfg_t["grad_accum"]).backward()
@@ -319,22 +370,21 @@ def main() -> None:
 
         tokens_done += tokens_per_step
         train_loss = (accum_loss / cfg_t["grad_accum"]).item()
+        done = step + 1   # optimizer steps finished; also the resume index
 
         # ---- [G] one-line stdout (tail -f in tmux) + TensorBoard ---- #
         # log_every also defines the tok/s averaging window: each line reports
         # throughput over the steps since the PREVIOUS line, then resets.
-        if step % log_every == 0 or bench or step == n_steps - 1:
+        if step % log_every == 0 or bench or done == n_steps:
             dt = time.time() - t0
             tps = tokens_done / max(dt, 1e-9)
             t0, tokens_done = time.time(), 0  # reset the tok/s window
             mem = (torch.cuda.max_memory_allocated() / 1e9) if device.type == "cuda" else 0.0
             elapsed_h = (time.time() - run_t0) / 3600
-            # hours/step x remaining steps = remaining hours (elapsed_h is
-            # ALREADY hours — an extra /3600 here made eta print 0.0 forever;
-            # fixed 2026-11-20, picked up on the next (re)start)
-            eta_h = elapsed_h / max(step + 1 - start_step, 1) * (n_steps - step - 1)
+            # hours/step x remaining steps = remaining hours
+            eta_h = elapsed_h / max(done - start_step, 1) * (n_steps - done)
             print(
-                f"step {step+1:6d} | loss {train_loss:.4f} | lr {lr:.2e} | "
+                f"step {done:6d} | loss {train_loss:.4f} | lr {lr:.2e} | "
                 f"tok/s {tps/1e3:7.1f}k | gnorm {float(gnorm):.2f} | "
                 f"mem {mem:.1f}G | up {elapsed_h:.2f}h | eta {eta_h:.1f}h",
                 flush=True,
@@ -344,33 +394,26 @@ def main() -> None:
             writer.add_scalar("train/tok_per_s", tps, step)
             writer.add_scalar("train/grad_norm", float(gnorm), step)
 
-        # ---- [F] held-out validation ---- #
-        if not bench and step > 0 and step % cfg_t["val_interval"] == 0:
-            vloss = estimate_val_loss(model, eval_stream, cfg_t, cfg, device)
+        # ---- [F] held-out validation (first eval_iters batches) ---- #
+        # Periodic val + checkpoint skip the last step: the full-split val
+        # and the final checkpoint below cover it.
+        if not bench and done % cfg_t["val_interval"] == 0 and done < n_steps:
+            vloss = mean_eval_loss(model, eval_stream, cfg_t["micro_batch"], cfg.block_size,
+                                   device, max_batches=cfg_t["eval_iters"])
             print(f"         val loss {vloss:.4f} | ppl {math.exp(vloss):.2f}", flush=True)
             writer.add_scalar("val/loss", vloss, step)
             writer.add_scalar("val/ppl", math.exp(vloss), step)
 
         # ---- [H] periodic checkpoint (resume safety net, Plan §1) ---- #
-        # `extra` records the training hyperparams alongside the weights so the
-        # model card at export time has REAL numbers, not reconstructions.
-        if not bench and step > 0 and step % cfg_t["checkpoint_interval"] == 0:
-            save_checkpoint(run_dir, step, model, optimizer, cfg, np_rng,
-                            {"tokens_per_step": tokens_per_step, "max_steps": max_steps,
-                             "lr": cfg_t["lr"], "min_lr": cfg_t["min_lr"],
-                             "warmup_steps": cfg_t["warmup_steps"],
-                             "tokens_target": cfg_t["tokens_target"]})
+        if not bench and done % cfg_t["checkpoint_interval"] == 0 and done < n_steps:
+            save_checkpoint(run_dir, done, model, optimizer, cfg, np_rng, extra)
 
-    # final checkpoint (always — the run's deliverable)
+    # final: val over the WHOLE eval split (== eval/perplexity.py) + checkpoint
     if not bench:
-        vloss = estimate_val_loss(model, eval_stream, cfg_t, cfg, device)
+        vloss = mean_eval_loss(model, eval_stream, cfg_t["micro_batch"], cfg.block_size, device)
         print(f"final: step {n_steps} | val loss {vloss:.4f} | ppl {math.exp(vloss):.2f}")
         save_checkpoint(run_dir, n_steps, model, optimizer, cfg, np_rng,
-                        {"tokens_per_step": tokens_per_step, "max_steps": max_steps,
-                         "lr": cfg_t["lr"], "min_lr": cfg_t["min_lr"],
-                         "warmup_steps": cfg_t["warmup_steps"],
-                         "tokens_target": cfg_t["tokens_target"],
-                         "final_val_loss": vloss})
+                        {**extra, "final_val_loss": vloss})
 
     # ---- [I] bench report (the M3 gate) ---- #
     if bench:
