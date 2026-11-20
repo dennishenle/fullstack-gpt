@@ -119,6 +119,9 @@ def main() -> None:
     ap.add_argument("--out", default="hf_export")
     ap.add_argument("--repo-id", default="CHANGE_ME/fullstack-gpt",
                     help="used in the model card; change before pushing")
+    ap.add_argument("--chat", action="store_true",
+                    help="SFT checkpoint: also write the chat template into "
+                         "tokenizer_config.json (matches data/chat.py)")
     args = ap.parse_args()
 
     import safetensors.torch as st
@@ -169,12 +172,18 @@ def main() -> None:
     # PAIR — index 1 (fast) preferred, falling back to index 0. We only ship
     # one class, so [wrapper, null]; a bare string would be index-[1]'d into a
     # single character and blow up in get_class_from_dynamic_module.
-    (out / "tokenizer_config.json").write_text(json.dumps({
+    tok_cfg = {
         "tokenizer_class": "TiktokenFullstackTokenizer",
         "auto_map": {"AutoTokenizer":
                      ["tokenizer_wrapper.TiktokenFullstackTokenizer", None]},
         "model_max_length": cfg.block_size,
-    }, indent=2))
+    }
+    if args.chat:
+        # SFT models: the template MUST match data/chat.py (training)
+        from data.chat import CHAT_TEMPLATE
+
+        tok_cfg["chat_template"] = CHAT_TEMPLATE
+    (out / "tokenizer_config.json").write_text(json.dumps(tok_cfg, indent=2))
 
     # ---- 4. model card with real numbers ------------------------------------- #
     # Numbers come from the checkpoint's own training_state.json (no guessing):

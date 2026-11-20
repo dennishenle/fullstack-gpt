@@ -23,3 +23,8 @@ hf_export/
 
 # local GGUF exports (regenerable from a checkpoint via scripts/export_gguf.sh)
 *.gguf
+
+# SFT phase (M7): prepared instruction data + its run dir
+data_sft/
+run_sft/
+.smoke_sft/

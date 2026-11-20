@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# train_sft.sh — M7: instruction tuning on top of the pretrained checkpoint.
+# Short (~600 steps, well under an hour on the 5090). Same headless rules as
+# the pretraining run: tmux + systemd-inhibit, resumable at any point.
+#
+#   tmux new -s sft 'scripts/train_sft.sh 2>&1 | tee -a run_sft/sft.log'
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -f data_sft/train_ids.bin ] || { echo "run scripts/sft_prepare.sh first"; exit 1; }
+exec systemd-inhibit --what=sleep:idle:shutdown \
+    uv run train_sft.py "$@"
