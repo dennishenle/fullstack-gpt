@@ -42,7 +42,7 @@ import numpy as np
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from data import tokenizer as tk
-from data.chat import END_MARKER, build_prompt
+from data.chat import END_MARKER, encode_example
 
 REPO = "databricks/databricks-dolly-15k"
 REPO_FILE = "databricks-dolly-15k.jsonl"
@@ -61,9 +61,7 @@ def build_arrays(raw: list[dict], indices: list[int], max_len: int
     dropped = 0
     for i in indices:
         ex = raw[i]
-        prompt = build_prompt(ex["instruction"], ex.get("context", ""))
-        response = ex["response"].strip() + END_MARKER
-        p_ids, r_ids = tk.encode(prompt), tk.encode(response)
+        p_ids, r_ids = encode_example(ex["instruction"], ex.get("context", ""), ex["response"])
         if len(p_ids) + len(r_ids) > max_len:
             dropped += 1
             continue
