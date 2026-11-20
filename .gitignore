@@ -20,3 +20,6 @@ data_shards/
 
 # HF export output (M6) — regenerable from a checkpoint via hf/export.py
 hf_export/
+
+# local GGUF exports (regenerable from a checkpoint via scripts/export_gguf.sh)
+*.gguf

@@ -24,6 +24,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     eval/sample.py            free-form completions at low/high temperature
     hf/                       deploy bridge: HF config, modeling mirror,
                               tiktoken tokenizer wrapper (option A), export
+    export_gguf.py            checkpoint -> llama.cpp GGUF (run it in ollama!)
     space/app.py              Gradio Space: one prompt -> one streaming completion
     scripts/                  thin wrappers; train.sh/resume.sh use systemd-inhibit
     test/smoke.py             synthetic end-to-end gate incl. byte-for-byte resume
@@ -39,6 +40,8 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     scripts/resume.sh         # after any sleep/reboot: exact resume
     uv run eval/perplexity.py --ckpt run/latest
     uv run eval/sample.py --ckpt run/latest --prompts "The water cycle is"
+    scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (q8_0 default)
+    ollama run fullstack-gpt 'The water cycle is'
     scripts/export_hf.sh      # M6: checkpoint -> loadable HF repo dir
 
 ## Locked decisions (Plan.md, 2026-11-18) and defaults taken
@@ -72,6 +75,15 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 - **No KV cache in generate()** at 1024 context and 12 layers a full forward
   is milliseconds on the 5090; the cache would triple the attention code for
   nothing a Space visitor can perceive.
+- **GGUF/ollama (export_gguf.py):** our architecture IS llama.cpp's `llama`
+  (RMSNorm/SwiGLU/RoPE/tied/no-bias), so the export is a pure tensor name
+  remap — verified: merge table reconstructs cl100k exactly (50/50 eval docs,
+  and llama.cpp's own token IDs match tiktoken), and ollama loads + runs it.
+  Two footguns hit and documented: (a) this ollama build (0.40.7) hits a
+  ggml stride-assert on hand-built f16/bf16 GGUFs -> we export f32 or q8_0
+  (q4_K_M needs llama.cpp's llama-quantize); (b) tiktoken stores ranks, not
+  merges — the merge table must contain EVERY valid split per token, or
+  llama.cpp under-merges.
 
 ## Status
 
@@ -87,5 +99,11 @@ vault (`Projects/fullstack-gpt/Plan.md`).
       acceptance report via `uv run data/sample.py`
 - [x] HF deploy bridge verified end-to-end on a test checkpoint: mirror
       logits exact, AutoModelForCausalLM + AutoTokenizer round-trip
-- [ ] M3 bench (30 steps → tok/s, VRAM, ≤18h verdict: 12L vs 10L)
-- [ ] M4 training run, M5 eval, M6 Hub + Space
+- [x] M3 bench — 2026-11-20: 81.8k tok/s, 13.2/32 GB, 6.8h for 2B tokens
+      → 12 layers kept (16/32 micro-batch variant tested and rejected: same
+      speed, +10 GB VRAM)
+- [~] M4 training run — IN PROGRESS since 2026-11-20 ~09:50 (tmux session
+      `gpt`, `tail -f run/train.log`); step-300 val ppl 168, curve healthy
+- [x] GGUF/ollama path — export_gguf.py + scripts/export_gguf.sh verified
+      end-to-end on the step-300 checkpoint (q8_0, 193MB, generates in ollama)
+- [ ] M5 eval, M6 Hub + Space (after the run)
