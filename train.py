@@ -113,13 +113,17 @@ def setup(seed: int) -> torch.device:
     torch.manual_seed(seed)
     np.random.seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    # Every startup print flushes: under the recommended `... | tee run/train.log`
+    # invocation stdout is a PIPE, so Python block-buffers 8KB and a freshly
+    # resumed session sat on a blank terminal for minutes (looked like a hang).
     if device.type != "cuda":
-        print("WARNING: CUDA unavailable — training on CPU (bench numbers invalid)")
+        print("WARNING: CUDA unavailable — training on CPU (bench numbers invalid)",
+              flush=True)
         return device
 
     props = torch.cuda.get_device_properties(0)
     print(f"GPU: {props.name}  sm_{props.major}{props.minor}  "
-          f"{props.total_memory/1e9:.1f} GB  torch {torch.__version__}")
+          f"{props.total_memory/1e9:.1f} GB  torch {torch.__version__}", flush=True)
     try:
         from torch.nn.attention import SDPBackend, sdpa_kernel
 
@@ -127,10 +131,11 @@ def setup(seed: int) -> torch.device:
             # tiny probe: if flash can't run for this GPU/dtype it raises here
             q = torch.randn(1, 1, 8, 64, device=device, dtype=torch.bfloat16)
             torch.nn.functional.scaled_dot_product_attention(q, q, q, is_causal=True)
-        print("SDPA flash (FlashAttention-2) backend: AVAILABLE (will be used)")
+        print("SDPA flash (FlashAttention-2) backend: AVAILABLE (will be used)", flush=True)
     except Exception as e:  # noqa: BLE001 — any fallback reason is informative
         print(f"SDPA flash backend unavailable ({type(e).__name__}: {e}) — "
-              "falling back to efficient/math; bench numbers will reflect that")
+              "falling back to efficient/math; bench numbers will reflect that",
+              flush=True)
     return device
 
 
@@ -247,6 +252,7 @@ def load_checkpoint(
     """Checkpoint dir -> (loop index to resume at, restored data RNG).
     Restores model+optimizer+RNG so the next step is identical to an
     uninterrupted run (see save_checkpoint docstring)."""
+    t_load = time.time()
     import safetensors.torch as st
 
     state = json.loads((path / "training_state.json").read_text())
@@ -265,7 +271,8 @@ def load_checkpoint(
     np_rng = np.random.default_rng()
     np_rng.bit_generator.state = rng_state["numpy"]
     done = steps_done(state)
-    print(f"resumed from {path}: {done} steps done")
+    print(f"checkpoint loaded in {time.time() - t_load:.1f}s: weights, optimizer, "
+          f"LR schedule and RNG restored — next step {done + 1}", flush=True)
     return done, np_rng
 
 
@@ -297,6 +304,14 @@ def main() -> None:
     resume_path = resolve_resume(run_dir, args.resume) if args.resume else None
     resume_state = (json.loads((resume_path / "training_state.json").read_text())
                     if resume_path else None)
+    # Announce the resume BEFORE building the model/optimizer/data streams: that
+    # setup is the long silent stretch, and a piped stdout stays blank until it
+    # ends — which read as "it did nothing" in tmux.
+    if resume_state is not None:
+        done_now = steps_done(resume_state)
+        total_steps = int(resume_state.get("max_steps") or max_steps)
+        print(f"resuming from {resume_path}: step {done_now}/{total_steps} done, "
+              f"{total_steps - done_now} steps left", flush=True)
     recipe = run_recipe(cfg_t, resume_state)
 
     # [B] setup -------------------------------------------------------------- #
@@ -309,7 +324,8 @@ def main() -> None:
     model = GPT(cfg).to(device)
     print(f"params: {cfg.n_params/1e6:.1f}M  |  ~{tokens_per_step/1e3:.0f}k tokens/step  "
           f"|  max_steps {max_steps} for {cfg_t['tokens_target']/1e9:.1f}B tokens  "
-          f"|  sampling {recipe['sampling']}, decay_norms {recipe['decay_norms']}")
+          f"|  sampling {recipe['sampling']}, decay_norms {recipe['decay_norms']}",
+          flush=True)
     optimizer = build_optimizer(model, cfg_t, device, recipe["decay_norms"])
 
     # [D] data ---------------------------------------------------------------- #
@@ -317,7 +333,8 @@ def main() -> None:
     eval_stream = EvalStream(cfg_t["shards_dir"])
     sampler = (WindowSampler(train_stream, cfg.block_size, cfg_t["seed"])
                if recipe["sampling"] == "epoch" else None)
-    print(f"train stream: {len(train_stream):,} tokens  |  eval: {eval_stream.n_tokens:,} tokens")
+    print(f"train stream: {len(train_stream):,} tokens  |  eval: {eval_stream.n_tokens:,} tokens",
+          flush=True)
 
     def train_batch(step: int, micro: int) -> tuple[torch.Tensor, torch.Tensor]:
         if sampler is not None:
@@ -328,6 +345,7 @@ def main() -> None:
     # [H] resume -------------------------------------------------------------- #
     start_step = 0
     if resume_path:
+        print(f"loading {resume_path.name}: weights + optimizer + RNG ...", flush=True)
         start_step, np_rng = load_checkpoint(resume_path, model, optimizer)
 
     # [I] bench mode / partial-step helper -------------------------------------- #

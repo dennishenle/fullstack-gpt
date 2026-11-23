@@ -194,6 +194,9 @@ def main() -> None:
         path = resolve_resume(run_dir, args.resume)
         state = json.loads((path / "training_state.json").read_text())
         base = {k: state.get(k) for k in ("base_ckpt", "base_steps_done")}
+        done_now = steps_done(state)
+        print(f"resuming SFT from {path}: step {done_now}/{max_steps} done, "
+              f"{max_steps - done_now} steps left", flush=True)
         start_step, np_rng = load_checkpoint(path, model, optimizer)
     else:
         base = load_pretrained(model, pathlib.Path(cfg_t["base_ckpt"]))

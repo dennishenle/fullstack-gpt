@@ -131,10 +131,11 @@ order; M7 (SFT) is the optional stage added after M5/M6.
       round-trips, one-shift batches, loss decrease, BYTE-FOR-BYTE resume,
       generate, HF wrapper parity. Full codebase (tokenizer → deploy bridge)
       in place with commented "why"s.
-- [~] M4 · full run — IN PROGRESS since 2026-11-20 ~09:50 (tmux session
-      `gpt`, `tail -f run/train.log`), 3815 steps = 2.0B tokens; snapshot at
-      step ~950 (~25%): val ppl 168 → 64.6 → 41.6 at steps 300/600/900, curve
-      healthy, checkpoint every 300 steps
+- [x] M4 · full run — finished 2026-11-23 08:43: 3,815 steps = 2.0B tokens
+      (started 11-20 09:50, hit step 3000 at 15:15, resumed from
+      `ckpt_003000` on 11-23 07:33 at 94-95k tok/s for the last 815 steps).
+      Final val loss 3.1679 / ppl 23.76; 13 checkpoints `ckpt_000300` …
+      `ckpt_003815`, `run/latest` → `ckpt_003815`
 - [ ] M5 · eval + read the output — after the run: re-tokenize eval.bin with
       training's doc-boundary encoding (`uv run data/tokenize_shard.py
       --eval-only`; numbers before/after are not comparable), then held-out
@@ -147,13 +148,32 @@ order; M7 (SFT) is the optional stage added after M5/M6.
       check could not see them); test/gguf_smoke.py now proves parity with
       llama.cpp + ollama on a synthetic model — re-export + parity on the
       real checkpoint pending. `space/app.py` fixed (generate call, Gradio 6
-      flagging_mode) and tested on a smoke export. Remaining: publish the Hub
-      repo and the Space
-- [~] M7 · instruction tuning (SFT, optional) — scaffolding done: data/chat.py
-      (one template), data/sft_prepare.py (dolly-15k: 14,329 train / 494 eval
-      examples, 2.34M tokens, masked), train_sft.py (masked loss + short
-      schedule, reuses checkpoint/resume), eval/sft_sample.py, chat-template
-      support in both exporters, configs/sft.yaml; smoke test proves the mask
-      matches a manual assistant-only CE, plus fixed end-marker tokens,
-      epoch order, token-weighted accumulation and exact resume. Remaining:
-      the 900-step run after M4 finishes
+      flagging_mode) and tested on a smoke export; the chat GGUF now exists
+      end-to-end as well (M7). Remaining: publish the Hub repo and the Space,
+      refresh the base GGUF (`fullstack-gpt.gguf` is no longer in the repo
+      root — `ollama run fullstack-gpt` is still the 11-20 step-300 build),
+      and record a parity verdict on a real checkpoint
+- [~] M7 · instruction tuning (SFT, optional) — TRAINED 2026-11-23 08:50-08:52
+      (~2 min): 900 steps = 1 epoch over 14,329 examples from
+      `run/ckpt_003815`, effective batch 16, lr 1e-4 → 1e-5, 85-88k tok/s.
+      Train loss 3.55 (step 1) → 2.2-3.0 (step 900, per-step noisy); val sft
+      loss 3.0510 @100 → 2.9332 @800, whole-split final 2.9449 / ppl 19.01
+      (the last number is over all 494 eval examples, the periodic ones over
+      a fixed 32-batch subset — not a regression). Nine checkpoints
+      `ckpt_000100` … `ckpt_000900`, `run_sft/latest` → `ckpt_000900`, with
+      provenance `stage: sft` + `base_ckpt: run/ckpt_003815` in
+      training_state.json. Scaffolding: data/chat.py (ONE template),
+      data/sft_prepare.py (masked arrays), train_sft.py, eval/sft_sample.py,
+      chat-template support in both exporters; test/sft_smoke.py proves the
+      mask against a manual assistant-only CE, fixed end-marker tokens, epoch
+      order, token-weighted accumulation and exact resume. Chat export DONE
+      2026-11-23 09:02: `fullstack-gpt-chat.gguf` (192.9 MB, q8_0) in the repo
+      root + ollama `fullstack-gpt-chat:latest`, read back from the built
+      model (`### Instruction` / `### Response` TEMPLATE, `stop <|end|>`,
+      num_ctx 1024, temp 0.7, top_k 50, repeat_penalty 1.1); it generates —
+      right format, wrong facts at 176M ("three primes are 2, 3 and 4"),
+      which is the model's ceiling, not the export. The PyTorch-side sample
+      (`eval/sft_sample.py --ckpt run_sft/latest`) has also been run against
+      the fine-tuned checkpoint. Remaining: a logged `GGUF PARITY PASSED`
+      verdict (the wrapper ran its check without capturing it) and the HF
+      card + publish (M6)

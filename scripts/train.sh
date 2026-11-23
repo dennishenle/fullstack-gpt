@@ -11,5 +11,8 @@
 #   (then detach with Ctrl-b d; reattach with: tmux attach -t gpt)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# stdout is a pipe under the recommended `| tee` invocation: unbuffered Python
+# keeps the banner + step lines visible while the run is warming up.
+export PYTHONUNBUFFERED=1
 exec systemd-inhibit --what=sleep:idle:shutdown \
     uv run train.py "$@"
