@@ -7,5 +7,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -f data_sft/train_ids.bin ] || { echo "run scripts/sft_prepare.sh first"; exit 1; }
+mkdir -p run_sft   # so `| tee -a run_sft/sft.log` works on a fresh checkout
 exec systemd-inhibit --what=sleep:idle:shutdown \
     uv run train_sft.py "$@"
