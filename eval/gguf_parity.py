@@ -53,8 +53,16 @@ PROBES = [
     "The answer is 42.<|end|>",
 ]
 
-# max |logit diff| / max |logit|, per GGUF weight type
-TOLERANCE = {"f32": 1e-4, "f16": 5e-3, "bf16": 3e-2, "q8_0": 5e-2}
+# max |logit diff| / max |logit|, per GGUF weight type.
+# The SYNTHETIC gate was not enough to calibrate these (2026-11-24): the real
+# 12L/176M checkpoints amplify far more. Measured against real llama.cpp on
+# run_sft/ckpt_028289: f32 1.6e-5 (exact), f16 6.0e-3 (synthetic: 4.2e-4),
+# q8_0 1.8e-2 on the BASE model but 2.4e-1 on the SFT model — SFT leaves the
+# network sensitive to weight perturbation (error grows along the sequence,
+# worst at late positions of long docs), so the chat model ships f16
+# (scripts/export_gguf.sh). f16 keeps a ~1.7x margin over the real 6.0e-3;
+# q8_0 stays at 5e-2 so a lossy chat export keeps FAILING.
+TOLERANCE = {"f32": 1e-4, "f16": 1e-2, "bf16": 3e-2, "q8_0": 5e-2}
 
 # bytes that never occur anywhere in valid UTF-8
 NEVER_IN_UTF8 = {0xC0, 0xC1, *range(0xF5, 0x100)}

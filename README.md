@@ -51,7 +51,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     scripts/resume.sh         # after any sleep/reboot: exact resume
     uv run eval/perplexity.py --ckpt run/latest
     uv run eval/sample.py --ckpt run/latest --prompts "The water cycle is"
-    scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (q8_0) + parity
+    scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (f16) + parity
     ollama run fullstack-gpt 'The water cycle is'
     scripts/export_hf.sh      # M6: checkpoint -> loadable HF repo dir
 
@@ -188,3 +188,17 @@ order; M7 (SFT) is the optional stage added after M5/M6.
       test/sft_prepare_test.py (TDD, no network). Remaining for the
       new run: prepare -> recalc `max_steps` in configs/sft.yaml ->
       train -> sft_sample comparison -> chat re-export + parity verdict
+- [x] M7b · smol-smoltalk SFT run + GGUF dtype decision — TRAINED 2026-11-24
+      17:09-17:57: 28,289 steps = 1 epoch over 452,637 examples (143.4M
+      tokens, 7.2% of the pretraining budget); 10 checkpoints
+      `ckpt_002828` … `ckpt_028289` (~2 GB each). GGUF PARITY INVESTIGATION
+      (why q8_0 is no longer the default): on `ckpt_028289` against real
+      llama.cpp, f32 passes at 1.6e-5 with 100% top-1 (so tensor mapping and
+      RoPE are correct), f16 is 6.0e-3 (99.9% top-1) and q8_0 is 2.4e-1
+      (96.4%) — 4.8x over the 5e-2 tolerance. Weights quantize cleanly
+      (~4e-3, all 110 tensors) and the error grows along the sequence (worst
+      at token ~983 of a 991-token doc). The BASE model still passes q8_0
+      (1.8e-2): SFT leaves the network sensitive to weight perturbation.
+      Hence f16 is the default in scripts/export_gguf.sh, the f16 tolerance
+      is 1e-2 (real 6.0e-3 vs 4.2e-4 on the synthetic gate) and q8_0 stays
+      at 5e-2 so a lossy chat export keeps FAILING — `QUANT=q8_0` opts in.

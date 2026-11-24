@@ -224,9 +224,10 @@ def export_tensors(writer: GGUFWriter, model, dtype: str, untie: bool = False,
         if t.ndim < 2:
             writer.add_tensor(name, t.detach().to(torch.float32).numpy())
             return
-        # Q8_0 (near-lossless 8-bit blocks of 32 along each row; gguf-py
-        # implements the ENCODE only for Q8_0 — K-quant encoding is
-        # NotImplementedError, so q4_K_M etc. need llama.cpp's llama-quantize).
+        # Q8_0 (8-bit blocks of 32 along each row — LOSSY on the SFT model, see
+        # the --quantize help; gguf-py implements the ENCODE only for Q8_0 —
+        # K-quant encoding is NotImplementedError, so q4_K_M etc. need
+        # llama.cpp's llama-quantize).
         if q8 and t.numel() >= 4096 and t.shape[-1] % 32 == 0:
             t32 = t.detach().to(torch.float32).numpy()
             packed = gguf.quantize(t32, gguf.GGMLQuantizationType.Q8_0)
@@ -300,9 +301,11 @@ def main() -> None:
                     help="write output.weight explicitly instead of relying on "
                          "llama.cpp's tied-embedding fallback")
     ap.add_argument("--quantize", choices=("none", "q8_0"), default="none",
-                    help="q8_0: near-lossless 8-bit blocks for big 2D weights "
-                         "(norms stay F32) — ~4x smaller than f32, fine for "
-                         "ollama; q4_K_M etc. need llama.cpp's llama-quantize")
+                    help="q8_0: 8-bit blocks for big 2D weights (norms stay F32), "
+                         "~4x smaller than f32 — but LOSSY on the SFT model "
+                         "(measured 2.4e-1 logit error vs 5e-2 tol; the base "
+                         "model passes at 1.8e-2), so prefer --dtype f16. q4_K_M "
+                         "etc. need llama.cpp's llama-quantize")
     ap.add_argument("--chat", action="store_true",
                     help="SFT checkpoint: embed data/chat.py's chat template in "
                          "the GGUF (tokenizer.chat_template) so chat-aware "

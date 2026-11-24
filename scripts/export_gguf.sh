@@ -4,9 +4,10 @@
 # stop token and logits against real llama.cpp, plus greedy decoding (and,
 # for the chat model, the chat template) through ollama if it is running.
 #
-#   scripts/export_gguf.sh                     # run/latest     -> fullstack-gpt
-#   CHAT=1 scripts/export_gguf.sh              # run_sft/latest -> fullstack-gpt-chat
-#   QUANT=none scripts/export_gguf.sh x.gguf --dtype f16   # extra flags -> export_gguf.py
+#   scripts/export_gguf.sh                     # run/latest     -> fullstack-gpt (f16)
+#   CHAT=1 scripts/export_gguf.sh              # run_sft/latest -> fullstack-gpt-chat (f16)
+#   QUANT=q8_0 scripts/export_gguf.sh          # ~190MB, but LOSSY for chat (see below)
+#   QUANT=none DTYPE=f32 scripts/export_gguf.sh x.gguf     # exact, ~710MB
 #   CKPT=run/ckpt_001800 scripts/export_gguf.sh            # any checkpoint
 #
 # The export itself is CPU-only and safe to run while training is in
@@ -26,10 +27,17 @@ else
     CHAT_FLAG=; PARITY_CHAT=
 fi
 OUT="${1:-$DEFAULT_OUT}"
-# q8_0 by default: near-lossless, ~190MB for the 176M model — the right size
-# for ollama. QUANT=none for f32 (~710MB), or add --dtype f16 / bf16.
-QUANT="${QUANT:-q8_0}"
-uv run export_gguf.py --ckpt "$CKPT" --out "$OUT" --quantize "$QUANT" $CHAT_FLAG "${@:2}"
+# f16 by default (2026-11-24): q8_0 is NOT safe for the SFT chat model. Measured
+# against real llama.cpp: f32 1.6e-5, f16 6.0e-3, q8_0 2.4e-1 logit error
+# (tol 5e-2) — SFT leaves the network sensitive to weight perturbation, and
+# 3.6% of top tokens change under q8_0. The BASE model still passes q8_0
+# (1.8e-2), so QUANT=q8_0 remains available (~190MB) for it. f16 is ~350MB.
+QUANT="${QUANT:-none}"
+EXPORT_ARGS=(--ckpt "$CKPT" --out "$OUT" --quantize "$QUANT")
+if [ "$QUANT" = none ]; then
+    EXPORT_ARGS+=(--dtype "${DTYPE:-f16}")
+fi
+uv run export_gguf.py "${EXPORT_ARGS[@]}" $CHAT_FLAG "${@:2}"
 
 OLLAMA_FLAGS=
 if curl -s --max-time 3 http://localhost:11434/api/version >/dev/null; then
