@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
 
+from data import tokenizer as tk  # noqa: E402
 from data.sft_prepare import to_example, write_split  # noqa: E402
 
 
@@ -67,12 +68,42 @@ def test_source_key_is_ignored():
 OUT = pathlib.Path(".test_sft_prepare")
 
 
-def test_write_split_outputs():
+def fresh(name: str) -> pathlib.Path:
     import shutil
 
-    tmp = ROOT / OUT
+    tmp = ROOT / OUT / name
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
+    return tmp
+
+
+def test_encode_treats_special_token_text_as_plain_text():
+    """smol-smoltalk contains literal `<|endoftext|>` (code/markdown content).
+
+    tiktoken's default encode() RAISES on it; the only correct behavior for
+    this project is plain-text encoding, because the real special token is
+    ID 100257 — outside the 100,256-token vocab the embedding models.
+    """
+    s = "Example: a <|endoftext|> b"
+    ids = tk.encode(s)                          # must not raise
+    assert ids, "encode returned nothing"
+    assert 100257 not in ids, "encoded as a real special token (out of vocab!)"
+    assert all(i < tk.n_vocab() for i in ids), "an id outside the embedding vocab"
+    assert tk.decode(ids) == s, "plain-text encoding must round-trip exactly"
+
+
+def test_write_split_accepts_special_token_text():
+    tmp = fresh("special")
+    rows = [row(("user", "What does <|endoftext|> mean?"),
+                ("assistant", "It is a sentinel: <|endoftext|>."))]
+    stats = write_split(tmp, "train", rows, max_len=256)
+    assert stats["examples"] == 1, stats
+    ids = np.fromfile(tmp / "train_ids.bin", dtype=np.uint32)
+    assert int(ids.max()) < tk.n_vocab(), "prepared ids must stay inside the vocab"
+
+
+def test_write_split_outputs():
+    tmp = fresh("outputs")
 
     rows = [
         row(("user", "Write a haiku."), ("assistant", "Rain falls once.")),

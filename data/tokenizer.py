@@ -42,8 +42,17 @@ def encoding() -> tiktoken.Encoding:
 
 
 def encode(text: str) -> list[int]:
-    """text -> token IDs (byte-level BPE; every string is encodable)."""
-    return encoding().encode(text)
+    """text -> token IDs (byte-level BPE; every string is encodable).
+
+    `disallowed_special=()` is load-bearing, not cosmetic: real corpora carry
+    literal control-token strings (`<|endoftext|>` appears in code/markdown,
+    and smol-smoltalk tripped this), and tiktoken's DEFAULT raises instead of
+    encoding them. Encoding them as the REAL special token is not an option:
+    that ID (100257) is outside the 100,256-token vocab our embedding models,
+    so ordinary text tokens are the only valid output. `allowed_special`
+    stays empty, so no special ID can ever be produced — the invariant
+    `n_vocab()` documents."""
+    return encoding().encode(text, disallowed_special=())
 
 
 def decode(ids: list[int]) -> str:
@@ -59,10 +68,12 @@ def n_vocab() -> int:
     Footgun: `tiktoken.Encoding.n_vocab` returns 100,277 — the mergeable
     ranks PLUS 21 special tokens (`<|endoftext|>` and friends) whose IDs
     (100256..100276) live OUTSIDE the 100,256 vocab the plan locked. We
-    never encode specials (tiktoken's default `encode` REFUSES special
-    tokens in plain input, so they can't leak into shards either), and our
-    embedding matrix models IDs 0..100255 only. `_mergeable_ranks` is a
-    private-but-stable tiktoken attribute (used by tiktoken's own tests).
+    never emit specials — `encode()` passes no `allowed_special` — so the
+    special IDs cannot enter the shards; text that merely LOOKS like a
+    control token is encoded as ordinary characters (see `encode()`, where
+    that is the deliberate fix for real corpora containing `<|endoftext|>`),
+    and our embedding matrix models IDs 0..100255 only. `_mergeable_ranks` is
+    a private-but-stable tiktoken attribute (used by tiktoken's own tests).
 
     Also NOTE: IDs up to 100,255 OVERFLOW uint16 (65,535) — the shard format
     is uint32 (see data/tokenize_shard.py)."""
