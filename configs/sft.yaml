@@ -7,10 +7,14 @@
 # fields (dropout, attn_impl, grad_checkpointing) may differ.
 #
 # Schedule rationale: SFT is a SHORT, GENTLE continuation of pretraining, not
-# a fresh run. lr 1e-4 (5x below pretraining), one epoch, small effective
+# a fresh run. lr 1e-4 (5x below pretraining), ONE epoch, small effective
 # batch (16 examples/step — SFT batches are sequences of very different
-# lengths, big batches just waste padding), and no second epoch because the
-# ~14k Dolly examples are few enough to overfit fast.
+# lengths, big batches just waste padding). One epoch over ~450k smol-smoltalk
+# examples (~90M tokens ~ 4.5% of the 2B-token pretraining budget) keeps the
+# update small on purpose. The DOLLY run (14.3k examples) moved val loss
+# 3.05 -> 2.93 over steps 100 -> 800 (final 2.94): real but modest movement
+# for the whole epoch. With 30x more, more-diverse data the per-example
+# overfit risk drops, but the gradient budget stays deliberately tiny.
 # ============================================================================
 
 model:
@@ -31,9 +35,10 @@ sft:
   data_dir: data_sft
   out_dir: run_sft
   seed: 1337
-  max_steps: 900             # 1 epoch over 14.3k examples at effective batch 16
-                             # (dolly-15k: 14,329 train / 494 eval after the split
-                             #  and the 1024-token cap; steps are fast: ~2-4 min total).
+  max_steps: 28000           # 1 epoch: train examples // effective batch 16
+                             # RECALCULATE it from data_sft/meta.json after
+                             # scripts/sft_prepare.sh: splits.train.examples // 16
+                             # (expect ~450k -> ~28k steps; ~20-40 min on the 5090).
                              # Examples come in a seeded per-epoch shuffle, each once.
   micro_batch: 8             # examples per forward
   grad_accum: 2              # effective 16 examples/step
@@ -46,6 +51,8 @@ sft:
   grad_clip: 1.0
   dtype: bf16
   val_interval: 100
-  checkpoint_interval: 100
+  checkpoint_interval: 2800  # 10 checkpoints over the epoch, ~2 GB each (~20 GB).
+                             # Rule: max_steps / 10 (was 100 at 900 steps, same ratio)
+                             # — at the old 100 this would be ~280 checkpoints (~560 GB).
   log_interval: 10
   eval_iters: 32             # eval batches per periodic validation (final = whole split)

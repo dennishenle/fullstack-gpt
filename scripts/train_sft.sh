@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # train_sft.sh — M7: instruction tuning on top of the pretrained checkpoint.
-# Short (900 steps = 1 epoch of Dolly, minutes on the 5090). Same headless rules as
-# the pretraining run: tmux + systemd-inhibit, resumable at any point.
+# One epoch of smol-smoltalk (~28k steps, 20-40 min on the 5090). Same headless
+# rules as the pretraining run: tmux + systemd-inhibit, resumable at any point.
 #
 #   tmux new -s sft 'scripts/train_sft.sh 2>&1 | tee -a run_sft/sft.log'
 set -euo pipefail

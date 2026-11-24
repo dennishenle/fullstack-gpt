@@ -28,7 +28,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     eval/gguf_parity.py       GGUF vs PyTorch: tokenizer IDs, stop token, logits
                               (real llama.cpp) + greedy/chat parity via ollama
     data/chat.py              the ONE chat template (train + inference must match)
-    data/sft_prepare.py       dolly-15k -> masked token arrays (M7)
+    data/sft_prepare.py       smol-smoltalk -> masked token arrays (M7)
     train_sft.py              instruction tuning: masked loss, short schedule (M7)
     eval/sft_sample.py        chat-style sampling from an SFT checkpoint
     space/app.py              Gradio Space: one prompt -> one streaming completion
@@ -37,6 +37,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
                               (periodic, final and pre-fix checkpoints)
     test/sft_smoke.py         SFT gate: mask, end marker, epoch order, token-
                               weighted accumulation, resume
+    test/sft_prepare_test.py  loader unit gate: row -> example -> arrays (no download)
     test/gguf_smoke.py        GGUF gate: f32/f16/bf16/q8_0 vs llama.cpp + ollama
 
 ## Quickstart
@@ -56,9 +57,10 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 
 ## Instruction tuning (M7, optional, after the base run)
 
-    scripts/sft_prepare.sh    # dolly-15k -> data_sft/ (masked arrays, ~1 min)
+    uv run test/sft_prepare_test.py  # loader unit gate (seconds, no download)
+    scripts/sft_prepare.sh    # smol-smoltalk -> data_sft/ (~970 MB download + ~2 min)
     uv run test/sft_smoke.py  # SFT gate (synthetic, seconds)
-    scripts/train_sft.sh      # 900 steps = 1 epoch, minutes on the 5090
+    scripts/train_sft.sh      # ~28k steps = 1 epoch, 20-40 min on the 5090
     uv run eval/sft_sample.py --ckpt run_sft/latest \
         --prompts "Name three prime numbers."
     CHAT=1 scripts/export_gguf.sh   # run_sft/latest -> GGUF + ollama + chat parity
@@ -176,4 +178,13 @@ order; M7 (SFT) is the optional stage added after M5/M6.
       (`eval/sft_sample.py --ckpt run_sft/latest`) has also been run against
       the fine-tuned checkpoint. Remaining: a logged `GGUF PARITY PASSED`
       verdict (the wrapper ran its check without capturing it) and the HF
-      card + publish (M6)
+      card + publish (M6). DATASET SWITCH 2026-11-24: smol-smoltalk
+      (HuggingFaceTB/smol-smoltalk, Apache-2.0, 460k train + 24k test,
+      curated for sub-1B models) replaces dolly-15k as the SFT set —
+      Dolly artifacts preserved verbatim in `run_sft_dolly/`,
+      `data_sft_dolly/` and `fullstack-gpt-dolly-chat.gguf` (the dolly
+      eval split stays the cross-run prompt yardstick). Loader:
+      `to_example` + `write_split` in data/sft_prepare.py, pinned by
+      test/sft_prepare_test.py (TDD, no network). Remaining for the
+      new run: prepare -> recalc `max_steps` in configs/sft.yaml ->
+      train -> sft_sample comparison -> chat re-export + parity verdict

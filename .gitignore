@@ -6,7 +6,7 @@ __pycache__/
 *.pyc
 
 # training outputs (checkpoints, tensorboard, logs)
-run/
+run*/
 .smoke/
 .smoke_gguf/
 
@@ -26,9 +26,9 @@ hf_export/
 *.gguf
 
 # SFT phase (M7): prepared instruction data + its run dir
-data_sft/
-run_sft/
+data_sft*
 .smoke_sft/
+.test_sft_prepare/
 
 # stray logs
 *.log
