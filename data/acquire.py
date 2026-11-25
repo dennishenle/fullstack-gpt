@@ -4,7 +4,7 @@
 What this does:
 - Pulls parquet shards from the PUBLIC HuggingFaceFW/fineweb-edu repo, by
   default from the recent `CC-MAIN-2024-10` crawl snapshot, until
-  ~--target-gb of raw text is reached. Same corpus as the plan calls for:
+  ~--target-gb of raw text is reached. Same corpus as Plan.md calls for:
   LLM-rubric-filtered, education-tilted web text ("small model reads better
   than raw CommonCrawl").
 - Writes plain-text train parts (~1 GiB each) plus a per-part doc-offset
@@ -14,7 +14,7 @@ What this does:
   parquet file. Deterministic by construction: the repo file list is sorted
   and fixed, so the same --target-gb always yields the same eval set, and
   eval docs are REMOVED from the train parts so they can never leak into
-  training (Plan §2.3: "never used in training").
+  training (Plan.md §2.3: "never used in training").
 
 Why NOT the `sample-10BT` subset (2026-11-20 correction): that subset lives
 in the SEPARATE repo `HuggingFaceFW/fineweb-edu-sample`, which is GATED
@@ -52,7 +52,7 @@ import pyarrow.parquet as pq
 
 REPO_ID = "HuggingFaceFW/fineweb-edu"
 # Default snapshot: recent crawl, public, 50 shards x ~1.9 GB — the same
-# edu-filtered text the plan wants (see module docstring for the sample-10BT
+# edu-filtered text Plan.md wants (see module docstring for the sample-10BT
 # story). Any CC-MAIN-* directory in the repo works via --subset.
 DEFAULT_SUBSET = "CC-MAIN-2024-10"
 PART_BYTES = 1024 * 1024 * 1024  # 1 GiB per train part file
@@ -68,7 +68,7 @@ def iter_docs(parquet_path: pathlib.Path):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Acquire a FineWeb-Edu slice (Plan §2.3).")
+    ap = argparse.ArgumentParser(description="Acquire a FineWeb-Edu slice (Plan.md §2.3).")
     ap.add_argument("--target-gb", type=float, default=10.0, help="raw-text target in GiB")
     ap.add_argument("--eval-bytes", type=int, default=20 * 1024 * 1024, help="held-out eval size")
     ap.add_argument("--out-dir", default="data_raw")

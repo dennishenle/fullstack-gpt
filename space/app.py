@@ -1,6 +1,6 @@
 """Gradio Space app: one prompt box -> one streaming completion (Plan.md §2.7).
 
-Deliberately a single clear thing (Plan: "Keep it to one clear thing"): no
+Deliberately a single clear thing (Plan.md: "Keep it to one clear thing"): no
 parameter panels beyond temperature, no presets, no marketing copy. The model
 card (space/README.md, hf/export.py) carries the honest "what it can/can't
 do" paragraph instead.
@@ -39,7 +39,7 @@ def load():
     model = AutoModelForCausalLM.from_pretrained(
         src, trust_remote_code=True, torch_dtype=torch.float32
     )
-    # tokenizer: shipped custom wrapper (tiktoken facade, Plan §2.2 option A)
+    # tokenizer: shipped custom wrapper (tiktoken facade, Plan.md §2.2 option A)
     if model_id:
         from transformers import AutoTokenizer
 

@@ -1,7 +1,7 @@
 """Custom PreTrainedTokenizer that delegates to tiktoken — deploy option A
 (Plan.md §2.2 flag, §2.7 artifacts).
 
-THE PROBLEM (Plan §2.2): `AutoTokenizer` natively understands HF
+THE PROBLEM (Plan.md §2.2): `AutoTokenizer` natively understands HF
 `tokenizers` JSON and sentencepiece. Our tokenizer is tiktoken's
 `cl100k_base` — a regex+BPE rank table. Pre-tokenizing an ID-only tokenizer
 (option B) works but then no one can type a PROMPT into the model on the Hub.

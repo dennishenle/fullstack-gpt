@@ -1,7 +1,7 @@
 """Tokenize raw text into memory-mapped uint32 .bin shards + index.json
 (Plan.md §2.3 step 3, milestone M2).
 
-Why binary shards (Plan §2.3): training samples random windows over a token
+Why binary shards (Plan.md §2.3): training samples random windows over a token
 stream; np.memmap pages in only the touched 4 KiB, so host RAM stays flat
 while reads stay disk/page-cache fast. No .npy-in-RAM.
 
@@ -10,7 +10,7 @@ Why uint32 and NOT uint16 (the classic footgun here): cl100k_base IDs run to
 ~8 GB) is the price of correctness; mmap makes it irrelevant to RAM.
 
 Parallelism: documents are encoded in a multiprocessing pool (16 cores here;
-Plan §2.3 sets the spirit via HF_DATASETS_NUM_PROC=16). Each worker builds
+Plan.md §2.3 sets the spirit via HF_DATASETS_NUM_PROC=16). Each worker builds
 its own tiktoken encoder once (initializer) — the trie is ~MBs and must not
 be pickled per task.
 
@@ -154,7 +154,7 @@ def tokenize_eval(raw_dir: pathlib.Path, out_dir: pathlib.Path) -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Tokenize raw text to uint32 shards (Plan §2.3).")
+    ap = argparse.ArgumentParser(description="Tokenize raw text to uint32 shards (Plan.md §2.3).")
     ap.add_argument("--raw-dir", default="data_raw")
     ap.add_argument("--out-dir", default="data_shards")
     ap.add_argument("--workers", type=int, default=8)

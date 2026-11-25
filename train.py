@@ -1,7 +1,7 @@
 """Training loop — bf16 autocast, fused AdamW, cosine LR, checkpoint/resume,
 TensorBoard + tail-able stdout (Plan.md §2.5, milestones M3/M4).
 
-Section map (the plan's "Docs" milestone asks for section comments):
+Section map (the Plan.md "Docs" milestone asks for section comments):
   [A] Config & CLI ......................... yaml -> dataclasses, overrides
   [B] Setup ................................. seed, device, SDPA kernel check
   [C] Model / optimizer / LR schedule ....... init, fused AdamW, warmup+cosine
@@ -22,7 +22,7 @@ Key "why"s (full math lives in model/):
   at ~300 tensors that's a real speedup at our step time. Weight decay only
   on the 2-D weight matrices (build_optimizer).
 - Gradient accumulation: 8 micro-batches × 64 accum = 512×1024 tokens per
-  optimizer step ≈ 524k tokens (Plan §1); each micro-batch backward is scaled
+  optimizer step ≈ 524k tokens (Plan.md §1); each micro-batch backward is scaled
   by 1/grad_accum so the accumulated gradient equals the true big-batch mean.
 - Data: a shuffled single pass over non-overlapping windows
   (data/loader.py WindowSampler) — every token seen once, none twice.
@@ -32,7 +32,7 @@ Key "why"s (full math lives in model/):
   floating-point identity (kernel-level nondeterminism in FA2/atomic adds
   can still wiggle the last bits on some kernels — that's below the noise
   floor of any training decision).
-- The one-day guarantee is ENFORCED, not assumed (Plan §1): --bench runs 30
+- The one-day guarantee is ENFORCED, not assumed (Plan.md §1): --bench runs 30
   steps first; the projection decides tokens_target before the long run.
 
 Usage:
@@ -70,7 +70,7 @@ LEGACY_RECIPE = {"sampling": "random", "decay_norms": True}
 # =========================================================================== #
 def load_config(path: str) -> tuple[ModelConfig, dict]:
     """configs/train.yaml -> (ModelConfig, training dict, data dict joined).
-    One file owns every knob (Plan §3); nothing here is a magic literal."""
+    One file owns every knob (Plan.md §3); nothing here is a magic literal."""
     import yaml
 
     with open(path) as f:
@@ -79,7 +79,7 @@ def load_config(path: str) -> tuple[ModelConfig, dict]:
 
 
 def max_steps_from_tokens(training: dict, tokens_per_step: int) -> int:
-    """Derive optimizer steps from the token budget (Plan §1): the 30-step
+    """Derive optimizer steps from the token budget (Plan.md §1): the 30-step
     bench decides if tokens_target is reachable in <= ~18h; the config is the
     only lever. An explicit training.max_steps in yaml overrides this."""
     if training.get("max_steps"):
@@ -140,7 +140,7 @@ def setup(seed: int) -> torch.device:
 
 
 # =========================================================================== #
-# [C] Optimizer + LR schedule (warmup + cosine, Plan §2.5)
+# [C] Optimizer + LR schedule (warmup + cosine, Plan.md §2.5)
 # =========================================================================== #
 def build_optimizer(model: torch.nn.Module, cfg_t: dict, device: torch.device,
                     decay_norms: bool) -> torch.optim.AdamW:
@@ -182,7 +182,7 @@ def save_checkpoint(
 ) -> pathlib.Path:
     """Persist everything needed for EXACT resume (M3: byte-for-byte next loss):
     - model weights (safetensors, fp32 master weights) — the safe, fast,
-      mmap-friendly format the plan mandates,
+      mmap-friendly format Plan.md mandates,
     - optimizer state (torch.save .pt — AdamW moments are plain tensors but
       safetensors refuses non-tensor metadata; .pt is fine for local files),
     - RNG states (numpy bit-generator + torch CPU/CUDA): without these a
@@ -280,7 +280,7 @@ def load_checkpoint(
 # Main
 # =========================================================================== #
 def main() -> None:
-    ap = argparse.ArgumentParser(description="fullstack-gpt training (Plan §2.5)")
+    ap = argparse.ArgumentParser(description="fullstack-gpt training (Plan.md §2.5)")
     ap.add_argument("--config", default="configs/train.yaml")
     ap.add_argument("--resume", default=None, help="'auto' (run/latest) or a ckpt path")
     ap.add_argument("--bench", action="store_true",
@@ -422,7 +422,7 @@ def main() -> None:
             writer.add_scalar("val/loss", vloss, step)
             writer.add_scalar("val/ppl", math.exp(vloss), step)
 
-        # ---- [H] periodic checkpoint (resume safety net, Plan §1) ---- #
+        # ---- [H] periodic checkpoint (resume safety net, Plan.md §1) ---- #
         if not bench and done % cfg_t["checkpoint_interval"] == 0 and done < n_steps:
             save_checkpoint(run_dir, done, model, optimizer, cfg, np_rng, extra)
 
@@ -438,9 +438,9 @@ def main() -> None:
         peak_mem = torch.cuda.max_memory_allocated() / 1e9 if device.type == "cuda" else 0.0
         # whole-window throughput INCLUDING the warmup steps: an honest floor.
         # The per-step lines above show the steady state; this is the budget
-        # number the Plan §1 one-day verdict is computed from.
+        # number the Plan.md §1 one-day verdict is computed from.
         tps = (n_steps * tokens_per_step) / max(time.time() - run_t0, 1e-9)
-        print("\n=== 30-step bench (Plan §1: the one-day gate) ===")
+        print("\n=== 30-step bench (Plan.md §1: the one-day gate) ===")
         print(f"steps measured : {n_steps}")
         print(f"tokens/step    : {tokens_per_step:,}")
         print(f"peak VRAM      : {peak_mem:.1f} / 32.0 GB")

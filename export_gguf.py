@@ -1,6 +1,6 @@
 """Export a training checkpoint to llama.cpp GGUF — run YOUR model in ollama.
 
-Why this is possible at all (see also README "engineering notes"): the plan's
+Why this is possible at all (see also README "engineering notes"): Plan.md's
 architecture choices ARE the LLaMA recipe — RMSNorm (pre-norm), SwiGLU
 (gate/up/down), RoPE, no biases, tied LM head. So the GGUF is written as
 llama.cpp's `llama` architecture with a name remap plus ONE real transform:

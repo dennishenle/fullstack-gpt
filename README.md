@@ -4,8 +4,8 @@ A decoder-only GPT built end-to-end — tokenizer → data pipeline → model �
 training → eval → Hugging Face deploy — as a **learning project**. Small
 enough to finish in ≤ 1 day on a local RTX 5090 (32 GB), deployable to the
 Hub. The deliverable is *understanding the whole stack* plus a real,
-loadable model. Full rationale and milestones: the Plan note in the Obsidian
-vault (`Projects/fullstack-gpt/Plan.md`).
+loadable model. Full rationale and milestones: [the Plan](Plan.md)
+(the Obsidian vault note `Projects/fullstack-gpt/Plan.md`, copied into the repo).
 
 ## Layout
 
@@ -66,7 +66,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     CHAT=1 scripts/export_gguf.sh   # run_sft/latest -> GGUF + ollama + chat parity
     ollama run fullstack-gpt-chat "Explain photosynthesis in one sentence."
 
-## Locked decisions (Plan.md, 2026-11-18) and defaults taken
+## Locked decisions ([Plan.md](Plan.md), 2026-11-18) and defaults taken
 
 - tiktoken `cl100k_base` (100,256 vocab), tokenizer NOT trained.
 - One dataset: FineWeb-Edu (education-tilted → small models read it better).
@@ -91,7 +91,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 - **uint32 shards, not uint16:** cl100k IDs reach 100,255 > uint16's 65,535.
   The classic footgun here; mmap keeps the RAM cost flat anyway.
 - **Doc boundaries are soft:** cl100k's real EOT token (id 100257) is outside
-  the 100,256 vocab the plan locked, so documents are separated by newline
+  the 100,256 vocab the [Plan](Plan.md) locked, so documents are separated by newline
   tokens. A training window can straddle two documents — small, documented
   junction noise at this scale.
 - **No KV cache in generate()** at 1024 context and 12 layers a full forward
@@ -117,7 +117,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 
 ## Status
 
-`[x]` done · `[~]` in progress · `[ ]` not started. Milestones follow Plan.md
+`[x]` done · `[~]` in progress · `[ ]` not started. Milestones follow [Plan.md](Plan.md)
 order; M7 (SFT) is the optional stage added after M5/M6.
 
 - [x] M0 · env — uv on Python 3.12 + torch cu128, M0 checks green

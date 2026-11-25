@@ -9,7 +9,7 @@ language modelling.
 Why mmap windows instead of a torch Dataset of sequences:
 - The shards are plain uint32 binaries (tokenize_shard.py). np.memmap pages
   in only the touched 4 KiB pages per sample, so host RAM stays flat (KBs per
-  worker) while reads hit page cache after the first pass — Plan §2.3's "no
+  worker) while reads hit page cache after the first pass — Plan.md §2.3's "no
   .npy-in-RAM" requirement.
 
 Two training samplers:
@@ -159,7 +159,7 @@ class EvalStream:
     Evaluation must be DETERMINISTIC: same batches every run, no random
     offsets, no ordering surprises — that's what makes val-loss curves from
     different checkpoints comparable and the perplexity number quotable on
-    the model card (Plan §2.6).
+    the model card (Plan.md §2.6).
     """
 
     def __init__(self, shards_dir: str | pathlib.Path, name: str = "eval"):
