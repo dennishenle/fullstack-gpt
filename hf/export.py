@@ -81,7 +81,7 @@ boundaries are soft.
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
 model = AutoModelForCausalLM.from_pretrained("{repo_id}", trust_remote_code=True)
-tok = TiktokenFullstackTokenizer  # imported from tokenizer_wrapper.py in this repo
+tok = AutoTokenizer.from_pretrained("{repo_id}", trust_remote_code=True)
 ```
 """
 
