@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell script syntax
+        run: bash -n scripts/*.sh
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --frozen --no-cache
+
+      - name: Run SFT prepare unit tests
+        run: uv run --no-sync test/sft_prepare_test.py
+
+      - name: Run pretraining smoke test
+        run: uv run --no-sync test/smoke.py
+
+      - name: Run SFT smoke test
+        run: uv run --no-sync test/sft_smoke.py
