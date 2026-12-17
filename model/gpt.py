@@ -13,7 +13,7 @@ the whole model — (b) anchors both views of token space so they can't drift
 apart during training, and (c) matches or beats untied at this scale (untied
 mostly wins only when embeddings are pretrained/frozen separately).
 
-No `nanogpt`-copy-without-reading (Plan §2.4): every piece of this file is
+No `nanogpt`-copy-without-reading (Plan.md §2.4): every piece of this file is
 wired by hand from model/layers.py — this IS the learning surface.
 """
 
@@ -96,7 +96,7 @@ class GPT(nn.Module):
                 nn.init.normal_(p, mean=0.0, std=0.02 / math.sqrt(2 * cfg.n_layers))
 
         # Gradient checkpointing: recompute block activations during backward
-        # instead of storing them (Plan §2.5). Costs ~30% extra compute, buys
+        # instead of storing them (Plan.md §2.5). Costs ~30% extra compute, buys
         # ~n_layers× the activation memory back -> bigger micro-batches, which
         # the bench (M3) uses to push tokens/sec.
         self.grad_checkpointing = cfg.grad_checkpointing

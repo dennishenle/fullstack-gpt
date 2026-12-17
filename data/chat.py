@@ -1,7 +1,7 @@
 """Chat formatting — the ONE place the instruction template is defined.
 
 Why a plain-text template and not special tokens (the honest constraint):
-our vocab is capped at cl100k's 100,256 MERGEABLE tokens (Plan §2.2 locked
+our vocab is capped at cl100k's 100,256 MERGEABLE tokens (Plan.md §2.2 locked
 vocab_size); the dedicated control tokens (<|im_start|> and friends) live at
 IDs 100256+ and are NOT in the embedding table. Growing the vocab to add them
 would mean retraining the embedding layer — not worth it for a 176M toy. So

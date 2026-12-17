@@ -4,8 +4,8 @@ A decoder-only GPT built end-to-end — tokenizer → data pipeline → model �
 training → eval → Hugging Face deploy — as a **learning project**. Small
 enough to finish in ≤ 1 day on a local RTX 5090 (32 GB), deployable to the
 Hub. The deliverable is *understanding the whole stack* plus a real,
-loadable model. Full rationale and milestones: the Plan note in the Obsidian
-vault (`Projects/fullstack-gpt/Plan.md`).
+loadable model. Full rationale and milestones: [the Plan](Plan.md)
+(the Obsidian vault note `Projects/fullstack-gpt/Plan.md`, copied into the repo).
 
 ## Layout
 
@@ -28,7 +28,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     eval/gguf_parity.py       GGUF vs PyTorch: tokenizer IDs, stop token, logits
                               (real llama.cpp) + greedy/chat parity via ollama
     data/chat.py              the ONE chat template (train + inference must match)
-    data/sft_prepare.py       dolly-15k -> masked token arrays (M7)
+    data/sft_prepare.py       smol-smoltalk -> masked token arrays (M7)
     train_sft.py              instruction tuning: masked loss, short schedule (M7)
     eval/sft_sample.py        chat-style sampling from an SFT checkpoint
     space/app.py              Gradio Space: one prompt -> one streaming completion
@@ -37,6 +37,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
                               (periodic, final and pre-fix checkpoints)
     test/sft_smoke.py         SFT gate: mask, end marker, epoch order, token-
                               weighted accumulation, resume
+    test/sft_prepare_test.py  loader unit gate: row -> example -> arrays (no download)
     test/gguf_smoke.py        GGUF gate: f32/f16/bf16/q8_0 vs llama.cpp + ollama
 
 ## Quickstart
@@ -50,21 +51,22 @@ vault (`Projects/fullstack-gpt/Plan.md`).
     scripts/resume.sh         # after any sleep/reboot: exact resume
     uv run eval/perplexity.py --ckpt run/latest
     uv run eval/sample.py --ckpt run/latest --prompts "The water cycle is"
-    scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (q8_0) + parity
+    scripts/export_gguf.sh    # checkpoint -> GGUF + ollama model (f16) + parity
     ollama run fullstack-gpt 'The water cycle is'
     scripts/export_hf.sh      # M6: checkpoint -> loadable HF repo dir
 
 ## Instruction tuning (M7, optional, after the base run)
 
-    scripts/sft_prepare.sh    # dolly-15k -> data_sft/ (masked arrays, ~1 min)
+    uv run test/sft_prepare_test.py  # loader unit gate (seconds, no download)
+    scripts/sft_prepare.sh    # smol-smoltalk -> data_sft/ (~970 MB download + ~2 min)
     uv run test/sft_smoke.py  # SFT gate (synthetic, seconds)
-    scripts/train_sft.sh      # 900 steps = 1 epoch, minutes on the 5090
+    scripts/train_sft.sh      # ~28k steps = 1 epoch, 20-40 min on the 5090
     uv run eval/sft_sample.py --ckpt run_sft/latest \
         --prompts "Name three prime numbers."
     CHAT=1 scripts/export_gguf.sh   # run_sft/latest -> GGUF + ollama + chat parity
     ollama run fullstack-gpt-chat "Explain photosynthesis in one sentence."
 
-## Locked decisions (Plan.md, 2026-11-18) and defaults taken
+## Locked decisions ([Plan.md](Plan.md), 2026-11-18) and defaults taken
 
 - tiktoken `cl100k_base` (100,256 vocab), tokenizer NOT trained.
 - One dataset: FineWeb-Edu (education-tilted → small models read it better).
@@ -89,7 +91,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 - **uint32 shards, not uint16:** cl100k IDs reach 100,255 > uint16's 65,535.
   The classic footgun here; mmap keeps the RAM cost flat anyway.
 - **Doc boundaries are soft:** cl100k's real EOT token (id 100257) is outside
-  the 100,256 vocab the plan locked, so documents are separated by newline
+  the 100,256 vocab the [Plan](Plan.md) locked, so documents are separated by newline
   tokens. A training window can straddle two documents — small, documented
   junction noise at this scale.
 - **No KV cache in generate()** at 1024 context and 12 layers a full forward
@@ -115,7 +117,7 @@ vault (`Projects/fullstack-gpt/Plan.md`).
 
 ## Status
 
-`[x]` done · `[~]` in progress · `[ ]` not started. Milestones follow Plan.md
+`[x]` done · `[~]` in progress · `[ ]` not started. Milestones follow [Plan.md](Plan.md)
 order; M7 (SFT) is the optional stage added after M5/M6.
 
 - [x] M0 · env — uv on Python 3.12 + torch cu128, M0 checks green
@@ -176,4 +178,27 @@ order; M7 (SFT) is the optional stage added after M5/M6.
       (`eval/sft_sample.py --ckpt run_sft/latest`) has also been run against
       the fine-tuned checkpoint. Remaining: a logged `GGUF PARITY PASSED`
       verdict (the wrapper ran its check without capturing it) and the HF
-      card + publish (M6)
+      card + publish (M6). DATASET SWITCH 2026-11-24: smol-smoltalk
+      (HuggingFaceTB/smol-smoltalk, Apache-2.0, 460k train + 24k test,
+      curated for sub-1B models) replaces dolly-15k as the SFT set —
+      Dolly artifacts preserved verbatim in `run_sft_dolly/`,
+      `data_sft_dolly/` and `fullstack-gpt-dolly-chat.gguf` (the dolly
+      eval split stays the cross-run prompt yardstick). Loader:
+      `to_example` + `write_split` in data/sft_prepare.py, pinned by
+      test/sft_prepare_test.py (TDD, no network). Remaining for the
+      new run: prepare -> recalc `max_steps` in configs/sft.yaml ->
+      train -> sft_sample comparison -> chat re-export + parity verdict
+- [x] M7b · smol-smoltalk SFT run + GGUF dtype decision — TRAINED 2026-11-24
+      17:09-17:57: 28,289 steps = 1 epoch over 452,637 examples (143.4M
+      tokens, 7.2% of the pretraining budget); 10 checkpoints
+      `ckpt_002828` … `ckpt_028289` (~2 GB each). GGUF PARITY INVESTIGATION
+      (why q8_0 is no longer the default): on `ckpt_028289` against real
+      llama.cpp, f32 passes at 1.6e-5 with 100% top-1 (so tensor mapping and
+      RoPE are correct), f16 is 6.0e-3 (99.9% top-1) and q8_0 is 2.4e-1
+      (96.4%) — 4.8x over the 5e-2 tolerance. Weights quantize cleanly
+      (~4e-3, all 110 tensors) and the error grows along the sequence (worst
+      at token ~983 of a 991-token doc). The BASE model still passes q8_0
+      (1.8e-2): SFT leaves the network sensitive to weight perturbation.
+      Hence f16 is the default in scripts/export_gguf.sh, the f16 tolerance
+      is 1e-2 (real 6.0e-3 vs 4.2e-4 on the synthetic gate) and q8_0 stays
+      at 5e-2 so a lossy chat export keeps FAILING — `QUANT=q8_0` opts in.

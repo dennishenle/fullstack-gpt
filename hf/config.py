@@ -1,6 +1,6 @@
 """HF-style config for the deploy bridge (Plan.md §2.7).
 
-Mirrors model/config.py's ModelConfig 1:1 (Plan §2.4: "model.config exported
+Mirrors model/config.py's ModelConfig 1:1 (Plan.md §2.4: "model.config exported
 so it maps 1:1 to a HF-style config at deploy"). The only renames are
 HF conventions: `tie_weights` -> `tie_word_embeddings` (the flag
 transformers' _tie_weights machinery reads) and `block_size` -> kept as-is

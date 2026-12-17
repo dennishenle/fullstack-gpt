@@ -9,12 +9,12 @@
 # ============================================================================
 
 model:
-  vocab_size: 100256      # tiktoken cl100k_base n_vocab (Plan §2.2, locked)
-  block_size: 1024        # context window; long context is out of scope (Plan §6)
+  vocab_size: 100256      # tiktoken cl100k_base n_vocab (Plan.md §2.2, locked)
+  block_size: 1024        # context window; long context is out of scope (Plan.md §6)
   n_layers: 12            # 12 layers ≈ ~176M params; SAFE VARIANT: 10 ≈ ~135M
   d_model: 768
   n_heads: 12             # head_dim = d_model / n_heads = 64
-  ffn_hidden: 2560        # SwiGLU hidden dim (~10/3 × d_model, plan-locked)
+  ffn_hidden: 2560        # SwiGLU hidden dim (~10/3 × d_model, Plan.md-locked)
   rope_theta: 10000.0     # standard RoPE base frequency
   dropout: 0.0             # single-pass web-scale regime: no data repetition -> no dropout
   tie_weights: true        # LM head shares the embedding matrix (see model/gpt.py docstring)
@@ -28,14 +28,14 @@ model:
 training:
   seed: 1337
   # Effective batch = micro_batch × grad_accum sequences × block_size tokens.
-  # 8 × 64 = 512 seqs × 1024 tokens ≈ 524k tokens/step (Plan §1 target).
+  # 8 × 64 = 512 seqs × 1024 tokens ≈ 524k tokens/step (Plan.md §1 target).
   # Bench comparison 2026-11-20 (30 steps each, grad_checkpointing on):
   # 8/64 → 81.8k tok/s, 13.2 GB; 16/32 → 80.3k tok/s, 23.4 GB. Same effective
   # batch, the run is compute-bound → 8/64 wins (same speed, 10 GB more VRAM
   # headroom).
   micro_batch: 8           # tune at the bench to just-below-OOM
   grad_accum: 64
-  tokens_target: 2000000000   # 2B tokens (Plan §7 default; Chinchilla-ish for ~135-176M)
+  tokens_target: 2000000000   # 2B tokens (Plan.md §7 default; Chinchilla-ish for ~135-176M)
   max_steps: null         # null => derived from tokens_target / tokens-per-step
   # epoch: shuffled single pass over non-overlapping windows (every token once).
   # random: uniform random offsets WITH replacement (~40% of the data unseen
@@ -50,7 +50,7 @@ training:
   weight_decay: 0.1
   grad_clip: 1.0
   val_interval: 300        # held-out loss every N steps
-  checkpoint_interval: 300 # resume safety net (Plan §1: gaming PC sleeps/hibernates)
+  checkpoint_interval: 300 # resume safety net (Plan.md §1: gaming PC sleeps/hibernates)
   log_interval: 50         # one stdout line per N steps, for `tail -f` in tmux
   eval_iters: 32           # val batches per evaluation
   bench_steps: 30          # M3 gate: measured tok/s + VRAM BEFORE the long run
@@ -58,6 +58,6 @@ training:
 data:
   raw_dir: data_raw        # acquire.py output: parquet-derived raw text + eval.txt (gitignored)
   shards_dir: data_shards  # tokenize_shard.py output: uint32 .bin shards + index.json (gitignored)
-  eval_bytes: 20971520     # 20 MiB held-out raw text, carved BEFORE tokenizing (Plan §2.3)
-  target_gb: 10            # raw-text download target ≈ 2-3B tokens (Plan §2.3)
+  eval_bytes: 20971520     # 20 MiB held-out raw text, carved BEFORE tokenizing (Plan.md §2.3)
+  target_gb: 10            # raw-text download target ≈ 2-3B tokens (Plan.md §2.3)
   num_workers: 8           # dataloader/parallel-tokenization workers (16 cores available)

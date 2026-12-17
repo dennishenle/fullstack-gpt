@@ -139,7 +139,7 @@ class SwiGLU(nn.Module):
       (W_gate + W_up instead of one W1), so the classic "4× d_model" hidden
       size would inflate the FFN. The LLaMA convention shrinks it to
       ≈ 8/3 × d_model to keep FLOPs/params on par — here rounded to 2560 per
-      the plan. 3 matrices is why n_params counts 3·d·ffn per layer.
+      Plan.md. 3 matrices is why n_params counts 3·d·ffn per layer.
     - No biases: standard in modern decoder stacks (weights-only linearity
       plays fine with RMSNorm's own gain; one less thing to tune).
     """
@@ -175,7 +175,7 @@ class CausalSelfAttention(nn.Module):
     RoPE is applied to q and k right after the projections (v stays
     position-agnostic — only the q·k SCORE encodes position).
 
-    No dropout (Plan §2.4): with ~524k tokens per step over ~2B tokens, data
+    No dropout (Plan.md §2.4): with ~524k tokens per step over ~2B tokens, data
     is essentially never repeated — dropout is an anti-overfit tool we don't
     need, and it disables the fastest SDPA paths.
     """

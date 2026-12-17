@@ -114,7 +114,7 @@ def verify_equivalence(training_model, hf_model, device) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Export checkpoint -> HF repo dir (Plan §2.7).")
+    ap = argparse.ArgumentParser(description="Export checkpoint -> HF repo dir (Plan.md §2.7).")
     ap.add_argument("--ckpt", default="run/latest")
     ap.add_argument("--out", default="hf_export")
     ap.add_argument("--repo-id", default="CHANGE_ME/fullstack-gpt",
@@ -223,12 +223,12 @@ def main() -> None:
     print(f"round-trip: AutoModelForCausalLM loaded {out}, lm_head correctly "
           f"re-tied to wte, generated -> OK")
 
-    # tokenizer round-trip through AutoTokenizer (the Plan §2.2 option-A
+    # tokenizer round-trip through AutoTokenizer (the Plan.md §2.2 option-A
     # promise: the custom wrapper must load from the same dir).
     from transformers import AutoTokenizer
 
     rt_tok = AutoTokenizer.from_pretrained(out, trust_remote_code=True)
-    probe = "Plan §2.2 option A: AutoTokenizer must round-trip exactly."
+    probe = "Plan.md §2.2 option A: AutoTokenizer must round-trip exactly."
     rt_ids = rt_tok(probe)["input_ids"][0]
     assert rt_tok.decode(rt_ids) == probe, "AutoTokenizer round-trip failed"
     from data import tokenizer as tk

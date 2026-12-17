@@ -77,7 +77,7 @@ def mean_eval_loss(model: GPT, stream: EvalStream, batch_size: int, block_size: 
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Held-out perplexity (Plan §2.6).")
+    ap = argparse.ArgumentParser(description="Held-out perplexity (Plan.md §2.6).")
     ap.add_argument("--ckpt", default="run/latest", help="checkpoint dir or 'run/latest'")
     ap.add_argument("--shards-dir", default="data_shards")
     ap.add_argument("--batch-size", type=int, default=16)

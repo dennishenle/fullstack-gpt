@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, fields
 class ModelConfig:
     """All architecture knobs. Defaults mirror configs/train.yaml."""
 
-    vocab_size: int = 100_256   # tiktoken cl100k_base n_vocab (Plan §2.2)
+    vocab_size: int = 100_256   # tiktoken cl100k_base n_vocab (Plan.md §2.2)
     block_size: int = 1024       # max context length
     n_layers: int = 12           # transformer blocks
     d_model: int = 768           # residual stream width

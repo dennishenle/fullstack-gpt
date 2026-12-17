@@ -7,7 +7,7 @@ Prints:
 2. tokens-per-raw-byte over the eval split — the compression number that
    converts raw-GiB into the real token budget.
 3. The sharded token totals from data_shards/index.json — the REAL token
-   target, not a guess (Plan §2.3 acceptance).
+   target, not a guess (Plan.md §2.3 acceptance).
 
 Run after `acquire.py` (for 1-2) and `tokenize_shard.py` (for 3).
 """
@@ -30,7 +30,7 @@ from data import tokenizer as tk
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Data acceptance report (Plan §2.3).")
+    ap = argparse.ArgumentParser(description="Data acceptance report (Plan.md §2.3).")
     ap.add_argument("--raw-dir", default="data_raw")
     ap.add_argument("--shards-dir", default="data_shards")
     ap.add_argument("--seed", type=int, default=1337)

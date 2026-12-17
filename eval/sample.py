@@ -5,7 +5,7 @@ Prints completions for one or more prompts at low + high temperature:
   locally coherent (grammar, spelling, topical drift) at a well-trained loss.
 - high temperature (~1.1): exposes the ceiling — repetition, contradiction,
   topic snaps are EXPECTED at ~150M params; reading these outputs honestly is
-  what the plan calls "actually read them".
+  what Plan.md calls "actually read them".
 
 Usage:
   uv run eval/sample.py --ckpt run/latest \
@@ -28,7 +28,7 @@ from eval.perplexity import load_model
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Sample completions from a checkpoint (Plan §2.6).")
+    ap = argparse.ArgumentParser(description="Sample completions from a checkpoint (Plan.md §2.6).")
     ap.add_argument("--ckpt", default="run/latest")
     ap.add_argument("--prompts", nargs="+", required=True)
     ap.add_argument("--temps", nargs="+", type=float, default=[0.7, 1.1])
