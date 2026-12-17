@@ -10,5 +10,8 @@ cd "$(dirname "$0")/.."
 echo "[resume] $(date '+%H:%M:%S') continuing from $(readlink run/latest 2>/dev/null || echo 'the newest checkpoint')"
 # Belt and braces: stream everything Python prints, not just explicit flush=True lines.
 export PYTHONUNBUFFERED=1
-exec systemd-inhibit --what=sleep:idle:shutdown \
-    uv run train.py --resume auto "$@"
+if [ -d /run/systemd/system ] && command -v systemd-inhibit >/dev/null 2>&1 && systemd-inhibit --list >/dev/null 2>&1; then
+    exec systemd-inhibit --what=sleep:idle:shutdown uv run train.py --resume auto "$@"
+else
+    exec uv run train.py --resume auto "$@"
+fi

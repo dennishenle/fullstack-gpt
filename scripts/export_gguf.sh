@@ -20,11 +20,11 @@ cd "$(dirname "$0")/.."
 if [ "${CHAT:-0}" = 1 ]; then
     CKPT="${CKPT:-run_sft/latest}"; NAME="${NAME:-fullstack-gpt-chat}"
     DEFAULT_OUT=fullstack-gpt-chat.gguf; MODELFILE=scripts/Modelfile.chat
-    CHAT_FLAG=--chat; PARITY_CHAT=--ollama-chat
+    PARITY_CHAT=--ollama-chat
 else
     CKPT="${CKPT:-run/latest}"; NAME="${NAME:-fullstack-gpt}"
     DEFAULT_OUT=fullstack-gpt.gguf; MODELFILE=scripts/Modelfile.fullstack
-    CHAT_FLAG=; PARITY_CHAT=
+    PARITY_CHAT=
 fi
 OUT="${1:-$DEFAULT_OUT}"
 # f16 by default (2026-11-24): q8_0 is NOT safe for the SFT chat model. Measured
@@ -37,20 +37,33 @@ EXPORT_ARGS=(--ckpt "$CKPT" --out "$OUT" --quantize "$QUANT")
 if [ "$QUANT" = none ]; then
     EXPORT_ARGS+=(--dtype "${DTYPE:-f16}")
 fi
-uv run export_gguf.py "${EXPORT_ARGS[@]}" $CHAT_FLAG "${@:2}"
+if [ "${CHAT:-0}" = 1 ]; then
+    EXPORT_ARGS+=(--chat)
+fi
+uv run export_gguf.py "${EXPORT_ARGS[@]}" "${@:2}"
 
-OLLAMA_FLAGS=
+TMP_MODELFILE=""
+trap 'rm -f "${TMP_MODELFILE:-}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+OLLAMA_ARGS=()
 if curl -s --max-time 3 http://localhost:11434/api/version >/dev/null; then
-    sed "s|^FROM .*|FROM $PWD/$OUT|" "$MODELFILE" > /tmp/Modelfile.fsx
-    ollama create "$NAME" -f /tmp/Modelfile.fsx >/dev/null
-    OLLAMA_FLAGS="--ollama $NAME $PARITY_CHAT"
+    TMP_MODELFILE="$(mktemp)"
+    case "$OUT" in /*) OUT_ABS="$OUT" ;; *) OUT_ABS="$PWD/$OUT" ;; esac
+    awk -v p="$OUT_ABS" '/^FROM / {print "FROM " p; next} {print}' "$MODELFILE" > "$TMP_MODELFILE"
+    ollama create "$NAME" -f "$TMP_MODELFILE" >/dev/null
+    OLLAMA_ARGS=(--ollama "$NAME")
+    if [ -n "$PARITY_CHAT" ]; then
+        OLLAMA_ARGS+=("$PARITY_CHAT")
+    fi
 else
     echo "(ollama not running on :11434 — llama.cpp parity only, no ollama model created)"
 fi
 
 if [ "${CHECK:-1}" = 1 ]; then
-    uv run --with llama-cpp-python eval/gguf_parity.py --ckpt "$CKPT" --gguf "$OUT" $OLLAMA_FLAGS
+    uv run --with llama-cpp-python eval/gguf_parity.py --ckpt "$CKPT" --gguf "$OUT" ${OLLAMA_ARGS[@]+"${OLLAMA_ARGS[@]}"}
 fi
-if [ -n "$OLLAMA_FLAGS" ]; then
+if [ "${#OLLAMA_ARGS[@]}" -gt 0 ]; then
     echo "try it live:  ollama run $NAME"
 fi
