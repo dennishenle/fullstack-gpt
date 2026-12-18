@@ -64,6 +64,20 @@ PARAMETER num_ctx 1024
 - Chat template: `### Instruction:` / `### Response:` with `<|end|>` stop token —
   the training and inference templates must match exactly
 
+## Eval
+
+Base checkpoint (`ckpt_003815`) on 4.21M held-out FineWeb-Edu tokens
+(whole split, per-document boundaries honored): **loss 3.1426, perplexity 23.16,
+4.534 bits/token**. The SFT checkpoint scores 161.59 ppl on the same
+pretraining split — expected, since instruction tuning shifts the distribution
+away from raw web text; it is not a chat-quality metric.
+
+Sample quality, honestly: coherent blog-style paragraphs that hold a topic,
+format adherence after SFT, and plausible common-knowledge answers ("The
+capital of France is Paris…"). Facts break down beyond a sentence — "The
+French Revolution began because" wanders into the Paris Agreement, and a
+request for three primes returns "2, 3, 4, 5".
+
 ## Links
 
 - Code: https://github.com/dennishenle/fullstack-gpt
